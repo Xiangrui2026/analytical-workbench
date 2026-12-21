@@ -72,6 +72,8 @@ def checked(raw):
     if not isinstance(raw, dict):
         raise ValueError("参数应为 JSON 对象。")
     c = DEFAULTS | raw
+    if c.get("uvMode", "auto") not in ("auto", "manual"):
+        raise ValueError("光度读数方式无效。")
     if type(c.get("routine", False)) is not bool:
         raise ValueError("例行标记无效。")
     for k, (lo, hi) in LIMITS.items():
@@ -397,6 +399,26 @@ def plan(c):
         work.append("补充措施　" + "、".join(ACTIONS[a] for a in c["actions"]))
     if c["notes"].strip():
         work.append("人工补充（只作记录）　" + c["notes"].strip())
+    if c.get("uvMode") == "manual":
+        for b in channels(c):
+            if b not in UV:
+                continue
+            top = UV[b][1]
+            work.append(
+                f"{LABEL[b]} 人工光度　记录 S0–S5、样品、独立核查、阴性基质与末空白的吸光度和实测峰位。核查液 {top * 0.45:g} mg/L。"
+                + (f"加标增量 {top * 0.15:g} mg/L。" if c["spike"] else "")
+            )
+            for suffix, title, keys in (
+                ("low", "S0 / S1 / S2", ["s0", "s1", "s2"]),
+                ("high", "S3 / S4 / S5", ["s3", "s4", "s5"]),
+                (
+                    "read",
+                    "样品 / 核查" + (" / 加标" if c["spike"] else ""),
+                    ["sample", "reference"] + (["spike"] if c["spike"] else []),
+                ),
+                ("qc", "阴性 / 峰位 nm / 末空白", ["negative", "peak", "end"]),
+            ):
+                manual.append(dict(key=b + "_" + suffix, label=LABEL[b] + " · " + title, fields=keys))
     order = {"fast": "CBA", "balanced": "ABC", "precise": "ABC"}[c["goal"]]
     route.sort(key=lambda line: order.index(line[0]))
     steps = [

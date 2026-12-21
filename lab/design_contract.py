@@ -52,6 +52,7 @@ def string(value, name, size=360):
 def parse_answer(raw):
     if isinstance(raw, str):
         require(len(raw) <= 18000, "模型返回过长。")
+        raw = raw.strip().removeprefix("\ufeff").strip()
         text = re.sub(
             r"^" + chr(96) * 3 + r"(?:json)?\s*|\s*" + chr(96) * 3 + "$", "", raw.strip(), flags=re.I
         )
@@ -62,7 +63,15 @@ def parse_answer(raw):
             return obj
 
         try:
-            raw = json.loads(text, object_pairs_hook=strict)
+            decoder = json.JSONDecoder(
+                object_pairs_hook=strict, parse_constant=lambda x: require(False, "响应包含非有限数值。")
+            )
+            start = text.find("{")
+            require(
+                start >= 0 and not any(x in text[:start] for x in "[]{}"), "没有找到单个 JSON 对象。"
+            )
+            raw, end = decoder.raw_decode(text, start)
+            require(not any(x in text[end:] for x in "[]{}"), "请仅返回一个 JSON 对象。")
         except json.JSONDecodeError as exc:
             raise ValueError("模型没有返回有效 JSON，未执行。可检查模型后重试本步。") from exc
     require(type(raw) is dict, "模型必须返回单个 JSON 对象。")
@@ -102,7 +111,7 @@ def initial(raw):
         )
         if m:
             c[key] = float(m[1])
-    c["prepMode"] = c["titMode"] = "auto"
+    c["prepMode"] = c["titMode"] = c["uvMode"] = "auto"
     return checked(c), intent
 
 
@@ -118,6 +127,59 @@ def parameters(profile):
     return keys
 
 
+def profile_id(value):
+    key = string(value, "方法编号", 64).lower()
+    aliases = {code.lower(): name for name, code in METHODS.items()}
+    key = aliases.get(key, key)
+    require(key in PROFILES, "方法编号未建模，请使用提供的 profile。")
+    return key
+
+
+def same_targets(a, b):
+    # Profile identifies a procedure. Its analyte inputs define the sample scope.
+    return set(PROFILES[a]["inputs"]) == set(PROFILES[b]["inputs"])
+
+
+def canonical_answer(answer, state):
+    """Normalize only values that are unambiguous given this checkpoint."""
+    stage = state["stage"]
+    answer = dict(answer)
+    mode = string(answer.get("decision"), "decision", 32).lower()
+    answer["decision"] = mode
+    if (
+        mode == "select"
+        and isinstance(answer.get("index"), str)
+        and re.fullmatch(r"[0-9]{1,2}", answer["index"].strip())
+    ):
+        answer["index"] = int(answer["index"])
+    if mode == "revise" and answer.get("action") is None:
+        answer["action"] = ""
+    if mode == "propose" and stage == "propose":
+        if "profile" not in answer and state["intent"]["profile"]:
+            inferred = state["intent"]["profile"]
+            require(
+                len([k for k in PROFILES if same_targets(k, inferred)]) == 1,
+                "请明确顶层方法编号，铜可在光度法与滴定法之间选择。",
+            )
+            answer["profile"] = inferred
+            state.setdefault("notices", []).append("按唯一匹配的目标补全方法编号 " + inferred + "。")
+        answer["profile"] = profile_id(answer.get("profile"))
+        answer["goal"] = string(answer.get("goal"), "goal", 32).lower()
+    elif "profile" in answer and stage in ("select", "judge"):
+        key = profile_id(answer.pop("profile"))
+        expected = state["base"]["profile"]
+        if stage == "judge" and "trial" in state:
+            expected = state["trial"]["config"]["profile"]
+        elif (
+            mode == "select"
+            and type(answer.get("index")) is int
+            and 0 <= answer["index"] < len(state["candidates"])
+        ):
+            expected = state["candidates"][answer["index"]]["parameters"]["profile"]
+        require(key == expected, "返回的方法编号与当前步骤或候选不一致。")
+    return answer
+
+
 def configure(c, intent, answer):
     require(
         set(answer) == {"decision", "profile", "goal", "strategy", "candidates", "reason"},
@@ -126,9 +188,7 @@ def configure(c, intent, answer):
     key = answer["profile"]
     require(isinstance(key, str) and key in PROFILES, "模型选择了未建模的方法。")
     require(
-        not intent["profile"]
-        or key == intent["profile"]
-        or (intent["profile"] == "copper" and key == "copper_tit"),
+        not intent["profile"] or key == intent["profile"] or same_targets(intent["profile"], key),
         "所选方法与明确识别的目标不一致，请核对需求。",
     )
     require(
@@ -153,34 +213,62 @@ def configure(c, intent, answer):
     return checked(result)
 
 
-def candidate_list(c, proposals, minimum=2):
+def normalize_candidate(c, spec, pos):
+    require(
+        type(spec) is dict and {"name", "parameters"} <= set(spec) <= {"name", "parameters", "profile"},
+        "候选只允许名称、方法编号与参数。",
+    )
+    name = string(spec["name"], "候选名称", 90)
+    require(type(spec["parameters"]) is dict, "候选参数必须是对象。")
+    patch = dict(spec["parameters"])
+    target = profile_id(patch.get("profile", spec.get("profile", c["profile"])))
+    if "profile" in spec:
+        require(target == profile_id(spec["profile"]), "同一候选中有冲突的方法编号。")
+    require(
+        same_targets(c["profile"], target),
+        f"候选 {pos} 的 {target} 未覆盖原目标 {c['profile']}。请保留全部待测物，仅调整方法条件。",
+    )
+    allowed = set(parameters(target))
+    extra = set(patch) - allowed - {"profile"}
+    require(not extra, "候选含未授权或不适用参数 " + ", ".join(sorted(extra))[:100] + "。")
+    for key in allowed & set(patch):
+        if isinstance(patch[key], str):
+            text = patch[key].strip()
+            if key in LIMITS and re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][-+]?\d+)?", text):
+                patch[key] = float(text)
+            elif key in CHOICES:
+                patch[key] = text.lower()
+    patch["profile"] = target
+    trial = checked(c | patch)
+    identity = (target, *(trial[k] for k in sorted(allowed)))
+    return dict(name=name, parameters=patch), identity
+
+
+def candidate_list(c, proposals, minimum=2, notices=None):
     require(
         type(proposals) is list and minimum <= len(proposals) <= 4, f"请给出 {minimum}–4 套候选条件。"
     )
     seen = set()
-    for spec in proposals:
-        require(type(spec) is dict and set(spec) == {"name", "parameters"}, "候选只允许名称与参数。")
-        string(spec["name"], "候选名称", 60)
-        patch = spec["parameters"]
-        require(type(patch) is dict, "候选参数必须是对象。")
-        target = patch.get("profile", c["profile"])
-        same_target = c["profile"] in ("copper", "copper_tit") and target in ("copper", "copper_tit")
-        require("profile" not in patch or same_target, "不能改变待测物。")
-        allowed = set(parameters(target)) | ({"profile"} if same_target else set())
-        require(patch and set(patch) <= allowed, "存在越权字段或不适用于当前方法的参数。")
-        trial = checked(c | patch)
-        key = (target, *(trial[k] for k in parameters(target)))
-        require(key not in seen, "候选的实际参数重复。")
+    result = []
+    for pos, spec in enumerate(proposals, 1):
+        normalized, key = normalize_candidate(c, spec, pos)
+        if key in seen:
+            if notices is not None:
+                notices.append(f"合并参数相同的候选 {pos}。")
+            continue
         seen.add(key)
+        result.append(normalized)
     if minimum > 1 and c["profile"] in ("copper", "copper_tit"):
-        techniques = {v["parameters"].get("profile", c["profile"]) for v in proposals}
+        techniques = {v["parameters"]["profile"] for v in result}
         if len(techniques) < 2:
-            require(len(proposals) < 4, "铜测定请包含光度法和络合滴定两种路线。")
             alt = "copper_tit" if "copper" in techniques else "copper"
-            proposals.append(
+            result.append(
                 dict(name="机器补充对照 · " + PROFILES[alt]["name"], parameters={"profile": alt})
             )
-    return proposals
+            if notices is not None:
+                notices.append("同一铜目标已补充另一种原理的程序对照。")
+    require(len(result) >= minimum, "候选的实际参数重复。请至少改变一项可执行条件。")
+    return result
 
 
 def prompt(state):
@@ -208,23 +296,33 @@ def prompt(state):
         "round": state["round"],
         "canRevise": state["round"] == 1,
     }
-    schema = {"name": "名称", "parameters": "对象，使用对应方法的参数子集，数值用数字"}
+    schema = {"name": "名称", "parameters": {}}
+    payload["candidateFormat"] = (
+        "parameters 是 JSON 对象，填写一种或多种适用参数，数值为不带单位的数字。profile 可省略，默认与顶层相同。其余参数使用默认值。不得在同一候选中混用不同方法的参数。"
+    )
+    wanted = state["intent"].get("profile") or (c["profile"] if stage != "propose" else "")
+    allowed = [key for key in PROFILES if not wanted or same_targets(wanted, key)]
+    payload["permittedProfiles"] = allowed
+    payload["contract"] = (
+        "每个候选都须覆盖完整目标。多组分 panel 不可拆成单目标候选。仅铜可在 copper 与 copper_tit 之间切换。禁止改动样品、判据、重复数和随机种子。"
+    )
+    keys = sorted({k for key in allowed for k in parameters(key)})
+    payload["parameterDomain"] = {k: CHOICES.get(k, LIMITS.get(k)) for k in keys}
+    payload["defaults"] = {k: c[k] for k in keys}
     if stage == "propose":
-        keys = sorted({k for key in PROFILES for k in parameters(key)})
         payload.update(
             profiles={
                 key: {"method": METHODS[key], "scope": v["name"], "parameters": parameters(key)}
                 for key, v in PROFILES.items()
+                if key in allowed
             },
-            parameterDomain={k: CHOICES.get(k, LIMITS.get(k)) for k in keys},
-            defaults={k: c[k] for k in keys},
             estimatedInput={k: c[k] for k in ("fe", "cu", "ca", "mg", "acid")},
             units="水样 Fe(III)、Cu、Ca、Mg 为 mg/L，强酸、滴定剂为 mmol/L。光程 mm、波长 nm、体积与步长 mL、时间 s。Fe 峰450、铜峰560。模拟光度稀释后分别8–68、0.4–3.4 mg/L（含加标余量）。",
             evidence=state["evidence"],
             intent=state["intent"],
             schema={
                 "decision": "propose",
-                "profile": "方法键",
+                "profile": allowed[0] if len(allowed) == 1 else "从 permittedProfiles 选择一个方法键",
                 "goal": "fast|precise|balanced",
                 "strategy": {k: "中文设计" for k in FIELDS},
                 "candidates": [schema, schema],
@@ -236,7 +334,7 @@ def prompt(state):
             profile=c["profile"],
             goal=c["goal"],
             strategy=state["proposal"]["strategy"],
-            allowedParameters=parameters(c["profile"]),
+            allowedParameters={key: parameters(key) for key in allowed},
             candidates=state["overview"],
         )
         if stage == "select":
@@ -244,6 +342,7 @@ def prompt(state):
         else:
             payload["selected"] = state["selection"]
             payload["checks"] = state["checks"]
+            payload["pilotMode"] = state.get("pilotMode", "未开展")
             payload["schema"] = {
                 "decision": "submit",
                 "reason": "引用本轮具体核查结果的判定",

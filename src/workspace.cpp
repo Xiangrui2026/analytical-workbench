@@ -55,7 +55,7 @@ Workspace::Workspace(const QString& folder) : db(folder), lab(this), web(this) {
     connect(&autosave, &QTimer::timeout, this, [this] { guard([this] { save(); }); });
     frame();
     updateSelector();
-    page = qBound(0, p.value("step").toInt(), reached(p));
+    page = p.contains("designerWork") ? 0 : qBound(0, p.value("step").toInt(), reached(p));
     render();
 }
 void Workspace::guard(ui::Fn f) {
@@ -220,7 +220,8 @@ void Workspace::selectProject(QString key) {
     message.clear();
     errorText.clear();
     updateSelector();
-    render(qMin(p.value("step").toInt(), reached(p)));
+    showBrief = false;
+    render(p.contains("designerWork") ? 0 : qMin(p.value("step").toInt(), reached(p)));
 }
 void Workspace::newProject(QString title) {
     if (title.isEmpty())
@@ -254,6 +255,12 @@ void Workspace::tip(QString s, bool error) {
     feedback->style()->polish(feedback);
 }
 void Workspace::go(int step) {
+    if (!running && !lab.busy() && !activeReply && pilotSelectionActive() && step >= 0 && step < 8) {
+        if (step == 0 && page == 0)
+            showBrief = true;
+        render(0);
+        return;
+    }
     if (running || lab.busy() || activeReply || step < 0)
         return;
     if (p.contains("basis") && step < 8 && step != 3 && step != 6 && step != 7) {
@@ -279,16 +286,20 @@ void Workspace::render(int step) {
         p["step"] = page;
         save();
     }
-    int latest = reached(p);
-    if (p.contains("draft"))
+    bool pilot = page == 0 && pilotSelectionActive();
+    auto pilotStage =
+        p.value("designerWork").toObject().value("state").toObject().value("stage").toString();
+    const int visible = pilot ? (pilotStage == "pilot" ? 2 : pilotStage == "manualPrep" ? 3 : 4) : page;
+    int latest = pilot ? visible : reached(p);
+    if (!pilot && p.contains("draft"))
         latest = std::min(latest, p.value("draftAt").toInt());
     for (int i = 0; i < nav.size(); ++i) {
         auto btn = nav[i];
-        btn->setObjectName((i < 8 ? QString("nav") : QString("tool")) + (page == i ? "On" : ""));
+        btn->setObjectName((i < 8 ? QString("nav") : QString("tool")) + (visible == i ? "On" : ""));
         if (i < 8)
-            btn->setIcon(number(i + 1, page == i, i < latest || (i == 7 && p.contains("summary"))));
+            btn->setIcon(number(i + 1, visible == i, i < latest || (i == 7 && p.contains("summary"))));
         const bool reused = p.contains("basis") && i < 8 && i != 3 && i != 6 && i != 7;
-        btn->setEnabled(!reused && (i >= 8 || i <= latest));
+        btn->setEnabled(!reused && (i >= 8 || (pilot ? (i == 0 || i == visible) : i <= latest)));
         btn->setToolTip(reused ? "此步骤沿用已批准的方案，详情见方案复用。" : QString{});
         btn->style()->unpolish(btn);
         btn->style()->polish(btn);
@@ -305,15 +316,20 @@ void Workspace::render(int step) {
     progress = nullptr;
     auto intro = new QWidget;
     auto introL = column(intro, 0, 5);
-    auto section =
-        page < 8 ? QString("工作流   /   %1  —  08").arg(page + 1, 2, 10, QChar('0')) : "实验室   /   工具";
+    auto section = page < 8 ? QString("工作流   /   %1  —  08").arg(visible + 1, 2, 10, QChar('0'))
+                            : "实验室   /   工具";
     if (page < 8 && p.contains("basis"))
         section = "例行测定   /   方案 " + planId(p).left(12) + "   ·   已复用";
     introL->addWidget(label(section, "kicker", false));
-    introL->addWidget(label(headings[page], "title", false));
-    introL->addWidget(label(hints[page], "muted"));
+    introL->addWidget(label(pilot ? (visible == 2   ? "候选方案与仿真结果"
+                                     : visible == 3 ? "人工预实验 · 配液记录"
+                                                    : "人工预实验与验证")
+                                  : headings[page],
+                            "title", false));
+    introL->addWidget(label(
+        pilot ? "方案设计与模拟已完成。确认预实验方式，核查通过后再形成测定方案。" : hints[page], "muted"));
     body->addWidget(intro);
-    if (p.contains("draft") && page < 8 && p.contains("design")) {
+    if (!pilot && p.contains("draft") && page < 8 && p.contains("design")) {
         auto note = card(body, {}, {}, "warning");
         note->addWidget(row({label("待应用的修改会生成新版本，原始记录可在版本页追溯。", "warnText"),
                              button("撤销修改", [this] { discard(); }, "ghost")}));
@@ -358,6 +374,8 @@ void Workspace::draft(QString key, QJsonValue value) {
     } else {
         p["draft"] = c;
         p["draftAt"] = std::min(p.value("draftAt").toInt(7), page < 8 ? page : 0);
+        if (page == 0 && !manualEditor && p.contains("designerWork") && !p.contains("design"))
+            action("按新需求设计", [this] { beginDesign(true); }, true, "ai");
         if (p.contains("design")) {
             tip("修改后需重新检查方案，旧版本将保留。", true);
             if (page == 0 && !manualEditor)
@@ -426,7 +444,8 @@ void Workspace::request(QString cmd, Obj extra, std::function<void(Obj)> done) {
     busy(true);
     if (!running)
         tip(cmd == "benchmark" ? "正在运行配对对照，可能需要数十秒…" : "正在处理本地任务…");
-    lab.send(extra, [this, done, wasEnabled](Obj out, QString err) {
+    const bool fromModel = cmd == "auto_design" && extra.contains("answer");
+    lab.send(extra, [this, done, wasEnabled, fromModel](Obj out, QString err) {
         busy(false);
         nextButton->setEnabled(wasEnabled);
         if (!err.isEmpty()) {
@@ -434,6 +453,10 @@ void Workspace::request(QString cmd, Obj extra, std::function<void(Obj)> done) {
             busy(false);
             if (page == 6)
                 render();
+            if (fromModel && !err.contains("已停止")) {
+                guard([this, err] { designIssue(err); });
+                return;
+            }
             if (err.contains("已停止"))
                 tip(err);
             else

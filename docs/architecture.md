@@ -7,10 +7,11 @@
 | 新方法或目标 | lab/catalog.json、profile.json、protocol.py，src/domain/catalog.cpp 和 data/methods.tsv | 定义单位、范围、选择性边界、SOP、分样、库存、干扰与来源。为每个通道检查自动与手工分支 |
 | 仪器与误差 | lab/simulation.py、titration.py、endpoint.py、optics.py | 误差流按阶段和重复编号隔离。终点估计只能读观测量。测试已知量、失配与回退 |
 | 处理与比较 | lab/measurement.py、review.py、planner.py、benchmark.py | 记录校准、空白、回收、独立核查和重复性。保留被拒结果，配对比较相同种子 |
+| 自动设计 | lab/design_contract.py、design_loop.py、src/autodesign.cpp、pilotpages.cpp | AI 负责候选、选型和判断，计算引擎提供证据。先完成仿真，操作人选择预实验方式。中断只续当前步骤 |
 | 设计与复用 | src/domain/project.cpp、routine.cpp、src/storage/registry.cpp | 区分设计快照、批准、批次、测量。复用只更新样品字段、备料与当批顺序 |
 | 本地存储 | src/store.cpp、src/storage | SQLite 迁移、事务和修订冲突。迁移前备份，用 tests/storage.cpp 保留旧数据与回滚用例 |
-| 界面与网络 | src/workspace.cpp、按任务拆分的页面、src/network.cpp | 只发经确认的内容。LLM 给出建议，审批和实验由工作流控制 |
-| 导出 | src/report.cpp、src/reporting、tools/verify_bundle.py | 临时目录写完再提交。原始 JSON 保留全精度数据，CSV 与 PDF 可复核 |
+| 界面与网络 | src/workspace.cpp、按任务拆分的页面、src/network.cpp | 只发已说明的任务、参数和汇总。LLM 参与设计与判断，实验由工作流控制，批准权归操作人 |
+| 导出 | src/report.cpp、src/reporting、tools/verify_bundle.py | 临时目录写完再提交。原始 JSON 保存读数、人工输入与计算结果，CSV 与 PDF 可复核。复算按原始来源重放 |
 
 ## 过程和版本
 

@@ -6,6 +6,7 @@ from math import sqrt
 from statistics import fmean, stdev
 
 from instruments import fault, manual_titration, noise_scale, optics, prepare, stream, titrate
+from optics import manual_optics
 from protocol import CA, CACO3, CU, LABEL, MG, TIT, UNITS, UV, channels, plan, truth
 
 
@@ -98,6 +99,9 @@ def run(c, stage, index, prep, manual=None, retain=True):
         and manual is None
     ):
         raise ValueError("人工滴定需录入当前重复的全部读数。")
+    hand_uv = stage != "forecast" and c.get("uvMode") == "manual"
+    if hand_uv and any(k in UV for k in channels(c)) and not manual:
+        raise ValueError("需录入各通道的标准、样品和光度质控读数。")
     level = challenge(c, stage, index)
     observations, raw, qc = [], {}, []
 
@@ -133,7 +137,11 @@ def run(c, stage, index, prep, manual=None, retain=True):
 
     for b in channels(c):
         if b in UV:
-            data = optics(c, stage, index, b, level[b], prep, retain)
+            data = (
+                manual_optics(c, b, prep, manual)
+                if hand_uv
+                else optics(c, stage, index, b, level[b], prep, retain)
+            )
             check(b, "curve", "校准 R²", data["r2"], f"≥ {c['minR2']:g}", data["r2"] >= c["minR2"])
             check(
                 b, "blank", "空白 / Abs", data["blank"], f"≤ {c['blank']:g}", data["blank"] <= c["blank"]
@@ -166,7 +174,10 @@ def run(c, stage, index, prep, manual=None, retain=True):
         # User-chosen stress cases may be unrepresented in the matrix witness.
         witness = stream(c, stage, index, b + ".witness")
         uv = b in UV
-        synthetic = uv or manual is None
+        synthetic = (not hand_uv) if uv else manual is None
+        if uv and hand_uv:
+            negative = data["negativeMatrixPct"]
+            check(b, "negative", "阴性基质响应 / % FS", negative, "± 2", abs(negative) <= 2)
         if synthetic:
             scale = noise_scale(c)
             cross = witness.gauss(0, 0.12 * scale)
@@ -195,11 +206,16 @@ def run(c, stage, index, prep, manual=None, retain=True):
     traces = []
     for b, data in raw.items():
         if b in UV:
-            traces.append(
-                dict(
-                    name=LABEL[b] + " · 吸收光谱", x="波长 / nm", y="吸光度 / Abs", source=b, type="scan"
+            if data.get("scan"):
+                traces.append(
+                    dict(
+                        name=LABEL[b] + " · 吸收光谱",
+                        x="波长 / nm",
+                        y="吸光度 / Abs",
+                        source=b,
+                        type="scan",
+                    )
                 )
-            )
             traces.append(
                 dict(
                     name=LABEL[b] + " · 工作曲线",
@@ -224,6 +240,7 @@ def run(c, stage, index, prep, manual=None, retain=True):
         stage=stage,
         index=index,
         observations=observations,
+        **({"manualInput": manual} if manual is not None else {}),
         raw=raw,
         qc=qc,
         traces=traces,

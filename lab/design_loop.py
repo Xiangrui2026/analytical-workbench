@@ -9,8 +9,10 @@ from __future__ import annotations
 from design_contract import (
     METHODS,
     candidate_list,
+    canonical_answer,
     configure,
     initial,
+    normalize_candidate,
     parameters,
     parse_answer,
     prompt,
@@ -19,13 +21,13 @@ from design_contract import (
 )
 from instruments import prepare
 from lineage import fingerprint
-from measurement import campaign
+from measurement import campaign, challenge
 from method_evaluation import evaluate, seeds
 from planner import rank, settings
 from protocol import ACTIONS, BRANCHES, PROFILES, UV, checked, plan
 from review import diagnose, graph, impact
 
-VERSION = "cp-designer/1"
+VERSION = "cp-designer/2"
 
 
 def local(state):
@@ -111,7 +113,9 @@ def local(state):
 
 def study(state, answer):
     c = state["base"]
-    options = candidate_list(c, answer["candidates"], 1 if state["round"] > 1 else 2)
+    options = candidate_list(
+        c, answer["candidates"], 1 if state["round"] > 1 else 2, state.setdefault("notices", [])
+    )
     streams = seeds(c, 3, "development")
     state["candidates"] = options
     state["records"] = []
@@ -161,58 +165,135 @@ def compute(state, answer):
     edges = graph(c)
     d = plan(c) | dict(edges=edges, impact={k: impact(edges, k) for k, _ in edges}, engine=fingerprint())
     require(d["ok"], "方案未通过本地量程检查。")
+    d["method"] = METHODS[c["profile"]]
+    d["strategy"] = state["proposal"]["strategy"]
+    d["executionOptions"] = ["manual", "auto"]
+    for mode in ("manual", "auto"):
+        variant = plan(c | dict(prepMode=mode, titMode=mode, uvMode=mode))
+        d[mode + "Variant"] = {k: variant[k] for k in ("sop", "sequenceIndex", "manual")}
     trial = dict(config=c, design=d)
-    summary = dict(ok=True, failures=[], action="", maxErrorPct=None)
-    for phase in ("forecast", "prepare", "pre", "verify"):
-        if phase == "prepare":
-            prep = prepare(c, "pre")
-            trial["prep"] = prep
-            summary["prep"] = [
-                {
-                    k: r.get(k)
-                    for k in ("label", "target", "actual", "volume", "use", "deviation", "unit")
-                }
-                for r in prep["rows"]
-            ]
-            if not prep["ok"]:
-                summary.update(ok=False, failures=prep["errors"])
-                break
-            continue
-        result = campaign(c, phase, trial.get("prep"))
-        trial[phase] = result
-        s = result["summary"]
-        observations = [t for run in result["runs"] for t in run["observations"]]
-        summary[phase] = dict(
-            ok=s["ok"],
-            n=s["n"],
-            values=observations,
-            rsd=[{"id": t["id"], "rsd": t.get("rsd")} for t in s["stats"]] if phase == "pre" else [],
-            qcFailures=[q["name"] for run in result["runs"] for q in run["qc"] if not q["ok"]],
+    state.update(
+        stage="pilot",
+        selection=answer,
+        checks=dict(ok=True, failures=[], action="", maxErrorPct=None),
+        trial=trial,
+    )
+    # Complete forecast and enforce its limits before any preparation or pilot.
+    measure_stage(state, "forecast")
+
+
+def measure_stage(state, phase, manuals=None):
+    trial, summary = state["trial"], state["checks"]
+    c = trial["config"]
+    result = campaign(c, phase, trial.get("prep"), manuals)
+    trial[phase] = result
+    s = result["summary"]
+    observations = [t for run in result["runs"] for t in run["observations"]]
+    metrics = [q for run in result["runs"] for q in run["qc"]]
+    summary[phase] = dict(
+        ok=s["ok"],
+        n=s["n"],
+        values=observations,
+        rsd=[{"id": t["id"], "rsd": t.get("rsd")} for t in s["stats"]] if phase == "pre" else [],
+        qcFailures=[q["name"] for q in metrics if not q["ok"]],
+        controls={
+            kind: [q["value"] for q in metrics if q["kind"] == kind]
+            for kind in ("refPct", "recPct", "blank")
+        },
+    )
+    if phase in ("forecast", "verify"):
+        error = max(
+            (abs(t["errorPct"]) for t in observations if t.get("errorPct") is not None), default=None
         )
-        if phase in ("forecast", "verify"):
-            error = max(
-                (abs(t["errorPct"]) for t in observations if t.get("errorPct") is not None), default=None
-            )
-            summary[phase]["maxErrorPct"] = error
-            if phase == "verify":
-                summary["maxErrorPct"] = error
-            if error is None or error > c["tolerance"]:
-                summary.update(ok=False, failures=["模拟偏差超过预设容差或缺失"])
-        if not s["ok"]:
-            summary.update(
-                ok=False, failures=summary["failures"] + s["failures"] + summary[phase]["qcFailures"]
-            )
-            if phase != "forecast":
-                diagnostic = diagnose(c, result["runs"])
-                result["diagnosis"] = diagnostic
-                summary.update(action=diagnostic["action"], diagnosis=diagnostic["label"])
-        if not summary["ok"]:
-            break
-    state.update(stage="judge", selection=answer, checks=summary, trial=trial)
+        summary[phase]["maxErrorPct"] = error
+        if phase == "verify":
+            summary["maxErrorPct"] = error
+        if error is None or error > c["tolerance"]:
+            summary.update(ok=False, failures=["模拟偏差超过预设容差或缺失"])
+    if not s["ok"]:
+        summary.update(
+            ok=False, failures=summary["failures"] + s["failures"] + summary[phase]["qcFailures"]
+        )
+        if phase != "forecast" and state.get("pilotMode") != "manual":
+            diagnostic = diagnose(c, result["runs"])
+            result["diagnosis"] = diagnostic
+            summary.update(action=diagnostic["action"], diagnosis=diagnostic["label"])
+    if not summary["ok"] or phase == "verify":
+        state["stage"] = "judge"
+
+
+def pilot_step(state, req):
+    """Only an explicit desktop action can cross this boundary. Model replies cannot start a pilot."""
+    trial = state["trial"]
+    c = trial["config"]
+    step = state["stage"]
+    require("answer" not in req, "不能用模型响应代替预实验。")
+    if req.get("pilotMode") == "reselect":
+        require(
+            step == "manualPrep" and "prep" not in trial and "readings" not in req,
+            "已经提交的预实验记录不可改换方式。",
+        )
+        c.update(prepMode="auto", titMode="auto", uvMode="auto")
+        d = trial["design"]
+        d.update(d["autoVariant"])
+        d.pop("referenceLevels", None)
+        state.pop("pilotMode", None)
+        state["stage"] = "pilot"
+        return
+    if step == "pilot":
+        mode = req.get("pilotMode")
+        require(mode in ("manual", "auto"), "请先选择人工 SOP 或自动预实验。")
+        state["pilotMode"] = mode
+        c.update(prepMode=mode, titMode=mode, uvMode=mode)
+        d = trial["design"]
+        d.update(d[mode + "Variant"])
+        state["stage"] = "manualPrep"
+        if mode == "manual":
+            d["referenceLevels"] = [
+                {
+                    k: challenge(c, "verify", i)[k] / c["dilution"]
+                    for k in BRANCHES[c["profile"]]
+                    if k in UV
+                }
+                for i in range(3)
+            ]
+            return
+    manual = state["pilotMode"] == "manual"
+    inputs = req.get("readings")
+    if manual:
+        require(bool(inputs), "缺少当前步骤的人工记录。")
+    else:
+        require(inputs is None, "自动预实验不接收人工读数。")
+    if state["stage"] == "manualPrep":
+        prep = prepare(c, "pre", inputs if manual else None)
+        trial["prep"] = prep
+        state["checks"]["prep"] = [
+            {k: r.get(k) for k in ("label", "target", "actual", "volume", "use", "deviation", "unit")}
+            for r in prep["rows"]
+        ]
+        if not prep["ok"]:
+            if manual:
+                raise ValueError("配液未通过，请核对原始记录。" + "；".join(prep["errors"][:4]))
+            state["checks"].update(ok=False, failures=prep["errors"])
+            state["stage"] = "judge"
+            return
+        state["stage"] = "manualPre"
+        if manual:
+            return
+    if state["stage"] == "manualPre":
+        measure_stage(state, "pre", inputs)
+        if state["stage"] == "judge":
+            return
+        state["stage"] = "manualVerify"
+        if manual:
+            return
+    if state["stage"] == "manualVerify":
+        measure_stage(state, "verify", inputs)
 
 
 def advance(state, answer):
     stage = state["stage"]
+    answer = canonical_answer(answer, state)
     mode = answer["decision"]
     state["events"].append(dict(stage=stage, round=state["round"], reply=answer))
     if mode == "hold":
@@ -235,18 +316,22 @@ def advance(state, answer):
         if action:
             state["base"]["actions"] = list(dict.fromkeys([*state["base"]["actions"], action]))
         else:
-            require(
-                all(o not in state["candidates"] for o in answer["candidates"]), "修订必须更改实验条件。"
-            )
+            previous = {
+                normalize_candidate(state["base"], v, i)[1] for i, v in enumerate(state["candidates"], 1)
+            }
+            proposed = candidate_list(state["base"], answer["candidates"], 1)
+            changed = {normalize_candidate(state["base"], v, i)[1] for i, v in enumerate(proposed, 1)}
+            require(bool(changed - previous), "修订必须更改实验条件，不能只改名称或重新抽样。")
         # A new random stream is required after a failed validation.
         state["base"]["seed"] = (state["base"]["seed"] + 104728) % 2000000000 + 1
         state["history"].append(
             {
                 k: state.pop(k)
-                for k in ("overview", "records", "selection", "trial", "checks")
+                for k in ("overview", "records", "selection", "trial", "checks", "pilotMode")
                 if k in state
             }
         )
+        state.pop("pilotMode", None)
         state["round"] = 2
         study(state, answer)
     elif stage == "select" and mode == "select":
@@ -256,12 +341,6 @@ def advance(state, answer):
         require(state["checks"]["ok"] and "verify" in state["trial"], "机器检查失败，不能提交批准。")
         string(answer["review"], "复核要点", 600)
         state["judgment"] = answer
-        d = state["trial"]["design"]
-        d["method"] = METHODS[state["trial"]["config"]["profile"]]
-        d["strategy"] = state["proposal"]["strategy"]
-        d["executionOptions"] = ["manual", "auto"]
-        manual = plan(state["trial"]["config"] | dict(prepMode="manual", titMode="manual"))
-        d["manualVariant"] = {k: manual[k] for k in ("sop", "sequenceIndex")}
         state["stage"] = "ready"
     else:
         raise ValueError("模型决策不适用于当前阶段，已停止。")
@@ -290,8 +369,10 @@ def turn(req):
         )
         if state["stage"] == "inventory":
             with_stock(state, req.get("inventory"))
+        elif state["stage"] in ("pilot", "manualPrep", "manualPre", "manualVerify"):
+            pilot_step(state, req)
         else:
-            advance(state, parse_answer(req["answer"]))
+            advance(state, parse_answer(req.get("answer")))
     while state["stage"] in ("propose", "select", "judge"):
         if state["mode"] == "llm":
             return {"state": state, "messages": prompt(state)}

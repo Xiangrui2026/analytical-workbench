@@ -115,3 +115,54 @@ def optics(c, stage, index, b, value, prep, retain=True):
         high=points[-1][0],
         origin="SIMULATED",
     )
+
+
+def manual_optics(c, b, prep, readings):
+    """Fit only the operator's absorbances. Never synthesize a spectrum or a missing signal."""
+
+    def read(group, key):
+        value = (readings or {}).get(b + "_" + group, {}).get(key)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"{b} 缺少人工光度记录 {key}。")
+        if not (190 <= value <= 1100 if key == "peak" else -5 <= value <= 10):
+            raise ValueError(f"{b} 的 {key} 超出读数范围。请核对单位。")
+        return value
+
+    top = UV[b][1]
+    wave = c["wl" + b.title()]
+    xs = [0.0] + [row["use"] for row in prep["rows"] if row["sku"] == b]
+    ys = [read("low" if i < 3 else "high", f"s{i}") for i in range(6)]
+    if len(xs) != 6 or any(a >= d for a, d in zip(xs, xs[1:], strict=False)):
+        raise ValueError("S0–S5 必须为递增的六个标定点。")
+    points = [[x, y] for x, y in zip(xs, ys, strict=True)]
+    slope, offset, r2, residuals = fit(points)
+    sample = read("read", "sample")
+    ref = read("read", "reference")
+    spike = read("read", "spike") if c["spike"] else None
+    end = read("qc", "end")
+    negative = read("qc", "negative")
+    return dict(
+        value=(sample - offset) / slope * c["dilution"],
+        refPct=(ref - offset) / slope / (0.45 * top) * 100,
+        blank=max(abs(end), abs(ys[0])),
+        recPct=(spike - sample) / slope / (0.15 * top) * 100 if spike is not None else None,
+        wave=wave,
+        slope=slope,
+        intercept=offset,
+        r2=r2,
+        sample=[wave, sample],
+        ref=[wave, ref],
+        spike=[wave, spike] if spike is not None else None,
+        residuals=residuals,
+        end=[wave, end],
+        standards=[[wave, y] for y in ys],
+        points=points,
+        scan=[],
+        negativeAbs=negative,
+        negativeMatrixPct=(negative - offset) / slope / top * 100,
+        observedPeak=read("qc", "peak"),
+        columns=["nm", "abs"],
+        low=xs[1],
+        high=xs[-1],
+        origin="MANUAL_UNVERIFIED",
+    )

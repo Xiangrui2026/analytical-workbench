@@ -51,9 +51,10 @@ int main(int argc, char** argv) {
             if (!tmp.isValid())
                 return 2;
             bool capture = args.contains("--showcase") || args.contains("--design-example");
-            if (capture && (args.size() != 3 || QDir(args.at(2)).exists() || !QDir().mkpath(args.at(2))))
+            const bool output = capture || (args.contains("--design-test") && args.size() == 3);
+            if (output && (args.size() != 3 || QDir(args.at(2)).exists() || !QDir().mkpath(args.at(2))))
                 return 2;
-            auto path = capture ? QDir(args.at(2)).absolutePath() : tmp.path();
+            auto path = output ? QDir(args.at(2)).absolutePath() : tmp.path();
             Workspace w(path);
             w.show();
             app.processEvents();

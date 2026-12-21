@@ -47,25 +47,36 @@ QString formName(const QString& stage, const Obj& p) {
     return stage == "batch" ? stage + QString::number(p.value("runs").toArray().size()) : stage;
 }
 } // namespace
-void Workspace::labsheet(QVBoxLayout* where, const QString& stage, int count) {
-    auto design = p.value("design").toObject();
+void Workspace::labsheet(QVBoxLayout* where, const QString& stage, int count, const Obj& trial) {
+    const bool pilot = !trial.isEmpty();
+    const auto design = (pilot ? trial : p).value("design").toObject();
     const bool prep = stage == "prep";
     Arr records = design[prep ? "rows" : "manual"].toArray();
     if (records.isEmpty())
         return;
-    where->addWidget(label(prep ? "请填写实际移取量、定容体积与独立标定后的使用浓度。"
-                                : "每行记录一次独立滴定，使用 mL。空白即使为零也须填写。",
+    bool optical = false;
+    for (auto r : records)
+        if (r.toObject().contains("fields"))
+            optical = true;
+    where->addWidget(label(prep      ? "请填写实际移取量、定容体积与独立标定后的使用浓度。"
+                           : optical ? "按每行标明的次序填写三列。光度输入吸光度，峰位填 "
+                                       "nm。滴定依次填初读、终读、空白，单位 mL。空白为零也请填 0。"
+                                     : "每行记录一次独立滴定，使用 mL。空白即使为零也须填写。",
                            "muted"));
     auto key = formName(stage, p);
+    auto storage = pilot ? "pilotEntries" : "entries";
     int n = count * records.size();
-    entryTable = table(prep ? QStringList{"工作液", "单位", "实际移取 / mL", "实际定容 / mL", "标定值"}
-                            : QStringList{"平行", "滴定样", "初读", "终读", "空白"},
+    entryTable = table(prep      ? QStringList{"工作液", "单位", "实际移取 / mL", "实际定容 / mL", "标定值"}
+                       : optical ? QStringList{"平行", "读数顺序", "读数 1", "读数 2", "读数 3"}
+                                 : QStringList{"平行", "滴定样", "初读", "终读", "空白"},
                        n, 9);
     auto t = entryTable;
     t->setObjectName("manualTable");
     t->setSelectionBehavior(QAbstractItemView::SelectItems);
     t->setEditTriggers(QAbstractItemView::AllEditTriggers);
-    auto draftRows = p.value("entries").toObject()[key].toArray();
+    t->setProperty("rows", records);
+    t->setProperty("isPrep", prep);
+    auto draftRows = p.value(storage).toObject()[key].toArray();
     for (int i = 0; i < n; ++i) {
         auto r = records.at(i % records.size()).toObject();
         auto cells = draftRows.at(i).toArray();
@@ -76,22 +87,28 @@ void Workspace::labsheet(QVBoxLayout* where, const QString& stage, int count) {
                                asText(r.value("label"))};
         items << cells.at(0).toString() << cells.at(1).toString() << cells.at(2).toString();
         populate(t, i, items, 2);
+        if (r.contains("fields") && r.value("fields").toArray().size() == 2) {
+            t->item(i, 4)->setFlags(Qt::NoItemFlags);
+            t->item(i, 4)->setText("—");
+        }
     }
     t->horizontalHeader()->setSectionResizeMode(prep ? 0 : 1, QHeaderView::ResizeToContents);
-    connect(t, &QTableWidget::cellChanged, t, [this, t, key](int, int) {
+    connect(t, &QTableWidget::cellChanged, t, [this, t, key, storage](int, int) {
         Arr data;
         for (int i = 0; i < t->rowCount(); ++i)
             data.append(Arr{t->item(i, 2)->text(), t->item(i, 3)->text(), t->item(i, 4)->text()});
-        Obj entries = p.value("entries").toObject();
+        Obj entries = p.value(storage).toObject();
         entries[key] = data;
-        p["entries"] = entries;
+        p[storage] = entries;
         autosave.start();
     });
     where->addWidget(t);
 }
 Arr Workspace::manualRows(int count) const {
-    bool prep = page == 3;
-    auto rows = p.value("design").toObject()[prep ? "rows" : "manual"].toArray();
+    if (!entryTable)
+        throw std::runtime_error("请先打开人工记录表。");
+    bool prep = entryTable->property("isPrep").toBool();
+    auto rows = entryTable->property("rows").toJsonArray();
     auto keys = prep ? QStringList{"transfer", "final", "standard"} : QStringList{"start", "end", "blank"};
     Arr result;
     if (!entryTable || entryTable->rowCount() != count * rows.size())
@@ -101,7 +118,9 @@ Arr Workspace::manualRows(int count) const {
         for (int i = 0; i < rows.size(); ++i) {
             Obj entry;
             int rowNo = rep * rows.size() + i;
-            for (int j = 0; j < 3; ++j) {
+            const auto def = rows.at(i).toObject();
+            const auto fields = def.contains("fields") ? strings(def.value("fields").toArray()) : keys;
+            for (int j = 0; j < fields.size(); ++j) {
                 bool ok = false;
                 double v = entryTable->item(rowNo, j + 2)->text().trimmed().toDouble(&ok);
                 if (!ok || !std::isfinite(v)) {
@@ -111,7 +130,7 @@ Arr Workspace::manualRows(int count) const {
                                                  .arg(entryTable->horizontalHeaderItem(j + 2)->text())
                                                  .toStdString());
                 }
-                entry[keys[j]] = v;
+                entry[fields[j]] = v;
             }
             record[asText(rows.at(i).toObject()["key"])] = entry;
         }
@@ -119,6 +138,148 @@ Arr Workspace::manualRows(int count) const {
     }
     return result;
 }
+bool Workspace::pilotSelectionActive() const {
+    const auto state = p.value("designerWork").toObject().value("state").toObject();
+    const auto stage = state.value("stage").toString();
+    return !manualEditor && !showBrief &&
+           (stage == "pilot" || stage == "manualPrep" || stage == "manualPre" || stage == "manualVerify") &&
+           state.value("inputHash") == hashOf(cfg());
+}
+
+void Workspace::choosePilot(const Obj& state, QString mode) {
+    if (!pilotSelectionActive() || state.value("stage") != "pilot")
+        throw std::runtime_error("请先查看当前仿真结果。");
+    designTurn({{"state", state}, {"pilotMode", mode}});
+    tip(mode == "manual" ? "正在生成配液与预实验记录表…" : "正在模拟配液、预实验及独立验证…");
+}
+void Workspace::pilotPage(const Obj& state) {
+    const auto phase = state.value("stage").toString();
+    const auto trial = state.value("trial").toObject();
+    const auto d = trial.value("design").toObject(), cfg = trial.value("config").toObject();
+    const bool choice = phase == "pilot", prep = phase == "manualPrep", verify = phase == "manualVerify";
+    auto selection = state.value("selection").toObject();
+    const auto selected = state.value("overview").toArray().at(selection.value("index").toInt()).toObject();
+    auto banner =
+        card(body, asText(selected.value("name")) + "    ·    " + asText(selected.value("technique")),
+             asText(selection.value("reason")), "mint");
+    auto pause = button(
+        "返回需求",
+        [this] {
+            showBrief = true;
+            render(0);
+        },
+        "ghost");
+    auto sop = button(
+        "查看预实验 SOP",
+        [this, trial, d] {
+            Obj view = trial;
+            auto c = view.value("config").toObject();
+            c["prepMode"] = "manual";
+            c["titMode"] = "manual";
+            c["uvMode"] = "manual";
+            view["config"] = c;
+            auto procedure = d;
+            procedure["sop"] = d.value("manualVariant").toObject().value("sop");
+            view["design"] = procedure;
+            QStringList text;
+            for (auto item : d.value("rows").toArray()) {
+                auto r = item.toObject();
+                text << asText(r.value("label")) + "    移取 " + asText(r.value("transfer")) +
+                            " mL，定容至 " + asText(r.value("final")) + " mL，目标 " +
+                            asText(r.value("target")) + " " + asText(r.value("unit"));
+            }
+            dialogText(this, "人工预实验 SOP · 研究演练",
+                       text.join("\n") + "\n\n" + report::steps(view).join("\n\n"));
+        },
+        "secondary", "file");
+    if (choice) {
+        auto manual = button(
+            "按人工 SOP 预实验", [this, state] { choosePilot(state, "manual"); }, "secondary", "file");
+        manual->setObjectName("manualPilot");
+        auto automatic =
+            button("自动预实验", [this, state] { choosePilot(state, "auto"); }, "primary", "play");
+        automatic->setObjectName("autoPilot");
+        banner->addWidget(row({manual, automatic, nullptr, sop, pause}));
+        banner->addWidget(label(
+            "两种方式均先配液，再做 3 次预实验与 3 个参考水平的核查。正式测定时可重新选择。", "micro"));
+        auto forecast = trial.value("forecast").toObject();
+        auto run = forecast.value("runs").toArray().first().toObject();
+        auto data =
+            card(body, "选定方案的模拟读数", "当前只完成计算，未执行预实验。展开曲线可查看仪器响应。");
+        data->addWidget(readings(run));
+        auto plot = curves(run);
+        plot->hide();
+        data->addWidget(
+            row({button(
+                     "展开或收起模拟曲线", [plot] { plot->setVisible(plot->isHidden()); }, "secondary",
+                     "chart"),
+                 button("比较所有候选方案", [this] { reveal("candidateTable"); }, "secondary"), nullptr}));
+        data->addWidget(plot);
+        designRecord(state, true);
+        auto recipes = card(body, "计划配制的工作液");
+        recipes->addWidget(recipeTable(d.value("rows").toArray(), false));
+        action("开始自动预实验", [this, state] { choosePilot(state, "auto"); }, true, "play");
+        tip("已保留候选、模拟数据和方法选择。请选择预实验方式。");
+        return;
+    }
+    banner->addWidget(row({badge("人工 SOP"),
+                           label(prep     ? "1 / 3    配制与标定"
+                                 : verify ? "3 / 3    独立验证"
+                                          : "2 / 3    预实验读数",
+                                 "heading"),
+                           nullptr, sop, pause}));
+    if (prep) {
+        auto back = button(
+            "重选预实验方式", [this, state] { designTurn({{"state", state}, {"pilotMode", "reselect"}}); },
+            "secondary");
+        back->setObjectName("reselectPilot");
+        banner->addWidget(row({back, label("配液提交前可切换，已填草稿保留。", "micro"), nullptr}));
+        auto recipe =
+            card(body, "按 SOP 配制工作液", "人工演练记录。请独立核对原液证书和用量，以下为计划值。");
+        recipe->addWidget(recipeTable(d.value("rows").toArray(), false));
+    }
+    auto input = card(body, prep     ? "填写实际配制记录"
+                            : verify ? "按低、中、高顺序记录三个参考水平"
+                                     : "填写 3 次平行预实验的读数");
+    if (!prep) {
+        input->addWidget(label(
+            "按 SOP 保持条件一致。滴定核查净耗 8 mL，加标增量 2 mL。光度核查与加标浓度见 SOP，S0 是空白。",
+            "muted"));
+        if (verify) {
+            QStringList levels;
+            for (auto row : d.value("referenceLevels").toArray()) {
+                QStringList values;
+                for (auto k : row.toObject().keys())
+                    values << k.toUpper() + " " + asText(row.toObject().value(k)) + " mg/L";
+                if (!values.isEmpty())
+                    levels << values.join("，");
+            }
+            if (!levels.isEmpty())
+                input->addWidget(label("光度工作液三个参考水平    " + levels.join("    /    "), "status"));
+            if (cfg.value("profile") != "copper" && cfg.value("profile") != "iron" &&
+                cfg.value("profile") != "metals")
+                input->addWidget(
+                    label("滴定参考净耗 3.5、7.1、12.8 mL，选择性钙通道分别取其 62%。", "status"));
+        }
+    }
+    labsheet(input, prep ? "prep" : verify ? "verify" : "pre", prep ? 1 : 3, trial);
+    if (verify)
+        analysisCard(trial.value("pre").toObject(), "预实验结果");
+    if (!prep) {
+        auto done = card(body, "已核对的工作液");
+        done->addWidget(recipeTable(trial.value("prep").toObject().value("rows").toArray(), true));
+    }
+    input->addWidget(label("输入自动暂存。人工数据只按填写的原始读数计算，不用仿真补齐缺项。", "micro"));
+    action(prep     ? "核对配液并继续"
+           : verify ? "核查并提交判断"
+                    : "计算预实验结果",
+           [this, state, prep] {
+               auto records = manualRows(prep ? 1 : 3);
+               designTurn({{"state", state}, {"readings", prep ? records.at(0) : QJsonValue(records)}});
+           });
+    tip("人工记录暂存于当前工程，仅通过核查后形成正式方案。");
+}
+
 void Workspace::preparationPage() {
     auto d = p.value("design").toObject(), prep = p.value("prep").toObject();
     bool tit = !d.value("manual").toArray().isEmpty();

@@ -68,6 +68,8 @@ QString exportBundle(const Store& db, const Obj& p, QString dir) {
     raw.remove("file");
     raw.remove("entries");
     raw.remove("draft");
+    raw.remove("designerWork");
+    raw.remove("pilotEntries");
     Arr evidence;
     for (auto k : refCodes(p)) {
         auto r = db.reference(k);

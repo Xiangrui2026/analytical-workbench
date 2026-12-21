@@ -354,6 +354,24 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
     render(0);
     image("01-brief");
     click("offlineDesign");
+    require(pilotSelectionActive() && !p.contains("prep") && !p.contains("pre"),
+            "pre-experiment started without a choice");
+    image("01-simulation");
+    if (capture) {
+        const auto path = folder + "/pending";
+        {
+            Store preview(path);
+            auto proposal = p;
+            proposal["id"] = uid();
+            proposal["serial"] = 0;
+            preview.save(proposal);
+        }
+        Workspace reopened(path);
+        require(reopened.pilotSelectionActive() && reopened.sheet->findChild<QPushButton*>("manualPilot") &&
+                    reopened.sheet->findChild<QPushButton*>("autoPilot"),
+                "reopen simulated proposal");
+    }
+    click("autoPilot");
     require(page == 5 && reached(p) == 5 && !p.contains("approval"), "machine did not stop at review");
     auto state = p.value("designer").toObject();
     auto overview = json(Obj{{"rows", state.value("overview")}});
@@ -388,6 +406,7 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
         state["trial"] = content;
         example.p = trial;
         example.testing = true;
+        state["inputHash"] = hashOf(example.cfg());
         example.installDesign(state);
         example.remember("methodStudies", studies, "载入独立仿真评价示例");
         example.remember("sopNote", "软件自测样例，由测试程序模拟批准，未经人工审核或实样验证。",
@@ -425,6 +444,102 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
             "manual reuse");
     require(db.plan(id) == original && planId(p) == id, "frozen design changed");
     db.checkRoutine(p);
+    auto fillPrep = [this](const Obj& design) {
+        const auto rows = design.value("rows").toArray();
+        require(entryTable && entryTable->rowCount() == rows.size(), "wrong preparation table");
+        for (int r = 0; r < rows.size(); r++) {
+            auto row = rows.at(r).toObject();
+            int col = 2;
+            for (auto k : {"transfer", "final", "target"})
+                entryTable->item(r, col++)->setText(asText(row.value(k)));
+        }
+    };
+    auto advancePilot = [this, &idle] {
+        require(nextButton->isEnabled(), "pilot button disabled");
+        nextButton->click();
+        idle();
+    };
+    fillPrep(p.value("design").toObject());
+    advancePilot();
+    require(page == 6 && entryTable && entryTable->rowCount() == 4, "manual batch optical entry");
+    const QList<QList<double>> cu{{0, .1, .25}, {.5, .75, 1}, {.3, .45, .45}, {0, 560, 0}};
+    for (int rep = 0; rep < 3; ++rep) {
+        for (int r = 0; r < 4; ++r)
+            for (int j = 0; j < 3; ++j)
+                entryTable->item(r, 2 + j)->setText(QString::number(cu[r][j]));
+        advancePilot();
+    }
+    require(page == 7 && p.value("origin") == "MIXED_UNVERIFIED" &&
+                p.value("summary").toObject().value("ok").toBool(),
+            "manual optical result");
+    require(p.value("runs")
+                .toArray()
+                .first()
+                .toObject()
+                .value("raw")
+                .toObject()
+                .value("cu")
+                .toObject()
+                .value("scan")
+                .toArray()
+                .isEmpty(),
+            "invented spectrum");
+    newProject("手动预实验转全自动");
+    draft("task", "测定水样一元强酸 40 mmol/L，平行测定 2 次。");
+    render(0);
+    click("offlineDesign");
+    click("manualPilot");
+    auto pilot = [this] { return p.value("designerWork").toObject().value("state").toObject(); };
+    auto current = pilot().value("trial").toObject();
+    fillPrep(current.value("design").toObject());
+    auto first = entryTable->item(0, 2)->text();
+    flush();
+    selectProject(p.value("id").toString());
+    require(entryTable && !first.isEmpty() && entryTable->item(0, 2)->text() == first,
+            "manual pilot resume");
+    auto forecast = current.value("forecast");
+    click("reselectPilot");
+    require(pilot().value("stage") == "pilot" &&
+                pilot().value("trial").toObject().value("forecast") == forecast,
+            "reselection lost forecast");
+    click("manualPilot");
+    require(entryTable && entryTable->item(0, 2)->text() == first, "lost preparation draft");
+    advancePilot();
+    auto titrate = [&](QList<double> values) {
+        require(entryTable && entryTable->rowCount() == values.size() * 3, "manual trial input");
+        int row = 0;
+        for (auto value : values)
+            for (auto net : {value, 8., value + 2}) {
+                entryTable->item(row, 2)->setText("0.10");
+                entryTable->item(row, 3)->setText(QString::number(net + .11));
+                entryTable->item(row++, 4)->setText("0.01");
+            }
+        advancePilot();
+    };
+    auto config = current.value("config").toObject();
+    double vol = 40 * config.value("aliquot").toDouble() / config.value("titrant").toDouble();
+    titrate({vol, vol, vol});
+    titrate({3.5, 7.1, 12.8});
+    require(reached(p) == 5 && p.value("designer").toObject().value("pilotMode") == "manual",
+            "manual judgment");
+    sheet->findChild<QCheckBox*>("approve")->click();
+    advancePilot();
+    auto manualPlan = planId(p);
+    const auto acidId = p.value("id").toString();
+    click("measureAuto");
+    require(page == 7 && planId(p) == manualPlan && p.value("origin") == "SIMULATED" &&
+                p.value("summary").toObject().value("ok").toBool(),
+            "manual to automatic route");
+    require(!p.contains("pre") && !p.contains("verify") && !p.contains("designer"),
+            "unexpected repeated design");
+    selectProject(acidId);
+    require(page == 6 && planId(p) == manualPlan && !p.contains("basis"), "reopen approved manual method");
+    click("measureManual");
+    titrate({vol});
+    titrate({vol});
+    require(page == 7 && p.value("origin") == "MIXED_UNVERIFIED" &&
+                p.value("summary").toObject().value("ok").toBool(),
+            "manual to manual route");
     qInfo() << "AUTOMATIC DESIGN OK";
     return true;
 }
@@ -465,6 +580,16 @@ bool Workspace::networkTest(const QString& local) {
     require(nextButton->text().contains("AI"), "task does not start AI design");
     nextButton->click();
     require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "designer timeout");
+    require(pilotSelectionActive() && p.value("designerWork")
+                                              .toObject()
+                                              .value("state")
+                                              .toObject()
+                                              .value("requests")
+                                              .toArray()
+                                              .size() == 2,
+            "AI did not pause for pilot");
+    nextButton->click();
+    require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "AI pilot timeout");
     if (!errorText.isEmpty())
         qCritical() << errorText;
     require(reached(p) == 5 && page == 5 && !p.contains("approval"), "AI did not reach independent review");
@@ -492,6 +617,25 @@ bool Workspace::networkTest(const QString& local) {
     approve->click();
     nextButton->click();
     require(reached(p) == 6 && db.plan(planId(p)).contains("designer"), "design not approved");
+    newProject("panel-recovery");
+    render(0);
+    auto pending = Obj{
+        {"messages", Arr{Obj{{"role", "system"}}, Obj{{"role", "user"}, {"content", "{}"}}}},
+        {"state", Obj{{"stage", "propose"}, {"version", "cp-designer/1"}, {"inputHash", hashOf(cfg())}}}};
+    remember("designerWork", pending, "legacy 0.4 proposal");
+    render(0);
+    auto drive = [this] {
+        nextButton->click();
+        require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000),
+                "pending proposal timeout");
+    };
+    drive();
+    require(p.value("designerWork").toObject().contains("issue"), "invalid profile must prompt correction");
+    drive();
+    require(pilotSelectionActive() && !p.contains("prep"), "failed to recover legacy panel");
+    drive();
+    require(reached(p) == 5 && cfg().value("profile") == "panel" && !p.contains("designerWork"),
+            "failed to reach review");
     endpoint = local + "/fail";
     modelChat(Arr{Obj{{"role", "user"}, {"content", "fail"}}}, [](QString) {});
     idle();

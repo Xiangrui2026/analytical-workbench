@@ -46,32 +46,42 @@ void runTable(QVBoxLayout* l, const Arr& runs, std::function<void(int)> show) {
 }
 } // namespace
 
+void Workspace::directMeasurement(QString mode) {
+    if (reached(p) != 6 || p.contains("draft") || p.contains("basis") ||
+        !p.value("runs").toArray().isEmpty())
+        throw std::runtime_error("只能在批准后、首个读数前选择执行方式。");
+    auto source = db.plan(planId(p));
+    auto sample = cfg();
+    if (mode == "auto" && sample.value("prepMode") == "auto" && sample.value("titMode") == "auto") {
+        batch();
+        return;
+    }
+    if (mode == "manual" && sample.value("prepMode") == "manual" && sample.value("titMode") == "manual") {
+        if (auto w = sheet->findChild<QTableWidget*>("manualTable"))
+            reveal(w->objectName());
+        return;
+    }
+    sample["execution"] = mode;
+    newRoutine(source, routine::configure(source, sample), mode == "auto");
+}
+
 void Workspace::batchPage() {
     auto c = cfg(), approval = p.value("approval").toObject();
     auto runs = p.value("runs").toArray();
     int n = c.value("n").toInt(), count = runs.size();
     bool ended = p.contains("summary");
     if (p.contains("designer") && !running && !count && !ended) {
-        auto pick = card(
-            body, "执行已批准方法",
-            "下方按钮直接启动本批虚拟仪器。人工操作可查看 SOP，或按原方法另建独立的手工记录批次。", "mint");
-        pick->addWidget(row({button("查看人工 SOP",
-                                    [this] {
-                                        auto view = p;
-                                        auto c = view.value("config").toObject();
-                                        c["prepMode"] = "manual";
-                                        c["titMode"] = "manual";
-                                        view["config"] = c;
-                                        view["design"] = routine::executionDesign(p, c);
-                                        dialogText(this, "人工 SOP · 仅作研究演练",
-                                                   report::steps(view).join("\n\n"));
-                                    }),
-                             button("选择人工或自动批次",
-                                    [this] {
-                                        selectedPlan = planId(p);
-                                        go(14);
-                                    }),
-                             nullptr}));
+        auto pick = card(body, "选择本次测定方式",
+                         "沿用已批准方法。切换方式会为同一样品独立备料，保留原始预实验和验证，无需再设计。",
+                         "mint");
+        auto hand = button("人工 SOP 测定", [this] { directMeasurement("manual"); }, "secondary", "file");
+        hand->setObjectName("measureManual");
+        auto autoRun = button("全自动测定", [this] { directMeasurement("auto"); }, "primary", "play");
+        autoRun->setObjectName("measureAuto");
+        pick->addWidget(row({hand, autoRun, nullptr, button("用新样品测定", [this] {
+                                 selectedPlan = planId(p);
+                                 go(14);
+                             })}));
     }
     auto l = card(body);
     progress = new QProgressBar;
@@ -91,8 +101,11 @@ void Workspace::batchPage() {
                            p.value("prep").toObject()["ticket"].toString().left(8),
                        "muted"));
     if (manual(p) && !ended && count < n) {
-        auto input = card(body, "第 " + QString::number(count + 1) + " 次人工滴定",
-                          "独立核查净耗的目标为 8 mL。加标当量为 2 mL 名义工作液。必须逐次录入。");
+        auto input =
+            card(body, "第 " + QString::number(count + 1) + " 次人工测定",
+                 "逐次输入实际读数。滴定的独立核查净耗为 8 mL，加标当量为 2 mL。光度参数请查看操作规程。");
+        input->addWidget(button(
+            "查看本批 SOP", [this] { dialogText(this, "人工测定 SOP", report::steps(p).join("\n\n")); }));
         labsheet(input, "batch", 1);
     }
     if (!runs.isEmpty()) {
@@ -108,7 +121,7 @@ void Workspace::batchPage() {
         auto info = card(body, "执行顺序");
         int index = 1;
         for (const auto& line : QStringList{
-                 "检查审批指纹和备料记录，校准虚拟仪器。", "分别采集各条路径的样品、空白和独立核查读数。",
+                 "检查批准版本和备料记录，按操作规程校准。", "分别采集各条路径的样品、空白和独立核查读数。",
                  "对每次读数做质控。发现异常时冻结批次。",
                  "计算平行精密度、分档和复核结果，自动归档 PDF、CSV 和原始记录。"}) {
             info->addWidget(row({badge(QString::number(index++), "neutral"), label(line)}));

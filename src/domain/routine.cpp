@@ -38,6 +38,8 @@ Obj configure(const Obj& source, const Obj& sample) {
                 "该版本未批准此执行模式。");
         c["prepMode"] = mode;
         c["titMode"] = mode;
+        if (source.value("design").toObject().contains("autoVariant"))
+            c["uvMode"] = mode;
     }
     c["routine"] = true;
     return c;
@@ -78,7 +80,14 @@ Obj executionDesign(const Obj& source, const Obj& config) {
     if (d.value("executionOptions").toArray().contains(mode) && mode == config.value("titMode")) {
         locked["prepMode"] = mode;
         locked["titMode"] = mode;
-        if (mode == "manual") {
+        if (d.contains("autoVariant")) {
+            locked["uvMode"] = mode;
+            const auto variant = d.value(mode == "manual" ? "manualVariant" : "autoVariant").toObject();
+            require(!variant.value("sop").toArray().isEmpty() && variant.value("manual").isArray(),
+                    "批准的操作规程不完整。");
+            for (auto key : {"sop", "sequenceIndex", "manual"})
+                d[key] = variant.value(key);
+        } else if (mode == "manual") {
             const auto variant = d.value("manualVariant").toObject();
             require(!variant.value("sop").toArray().isEmpty(), "缺少已批准的人工规程。");
             for (auto key : {"sop", "sequenceIndex"})

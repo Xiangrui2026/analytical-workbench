@@ -46,7 +46,7 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    req.setRawHeader("User-Agent", "ChemPilot/0.4 (analytical research desktop)");
+    req.setRawHeader("User-Agent", "ChemPilot/0.5 (analytical research desktop)");
     req.setRawHeader("Accept", "application/json");
     req.setTransferTimeout(post.isEmpty() ? 22000 : 90000);
     bool enable = nextButton->isEnabled();

@@ -32,7 +32,7 @@ void Workspace::plansPage() {
     auto list = db.plans();
     if (list.isEmpty()) {
         auto empty = card(body, "还没有可复用的方案",
-                          "首次完成预实验、独立模拟验证和 SOP 审批后，方法版本会自动保存到这里。", "mint");
+                          "首次完成预实验、独立验证和 SOP 审批后，方法版本会自动保存到这里。", "mint");
         empty->addWidget(label("以后只需登记新样品，备料并通过批内质控即可出报告。"));
         action("继续当前设计", [this] { go(p.value("step").toInt()); });
         return;
@@ -66,7 +66,9 @@ void Workspace::plansPage() {
              "secondary", "file"),
          button("派生新设计", [this, source] { derive(source); }, "ghost", "plus")}));
     auto modes = QString(cfg.value("prepMode") == "manual" ? "人工配液" : "自动配液");
-    if (!source.value("design").toObject()["manual"].toArray().isEmpty())
+    if (source.value("design").toObject().contains("autoVariant"))
+        modes = "可选人工 SOP 或全自动";
+    else if (!source.value("design").toObject()["manual"].toArray().isEmpty())
         modes += cfg.value("titMode") == "manual" ? "  /  手工滴定" : "  /  自动滴定";
     panel->addWidget(row({badge(active ? "已批准 · 模拟" : "已停用", active ? "good" : "warning"),
                           label(localDate(info.value("approved")) + "    ·    " + modes + "    ·    已建 " +
@@ -97,21 +99,25 @@ void Workspace::plansPage() {
         auto consent = new QCheckBox("已核对样品基质、适用范围及操作条件与原方案一致");
         consent->setObjectName("scopeCheck");
         form->addWidget(consent);
-        const bool automatic = cfg.value("prepMode") == "auto" &&
-                               (cfg.value("titMode") == "auto" ||
-                                source.value("design").toObject()["manual"].toArray().isEmpty());
+        const bool automatic =
+            source.value("design").toObject().value("executionOptions").toArray().contains("auto") ||
+            cfg.value("prepMode") == "auto" &&
+                (cfg.value("titMode") == "auto" ||
+                 source.value("design").toObject()["manual"].toArray().isEmpty());
         auto quick = new QCheckBox("核查通过后自动备料并开始测定，仅扣减模拟库存");
         quick->setObjectName("runNow");
         quick->setVisible(automatic);
         const bool canSwitch =
             source.value("design").toObject().value("executionOptions").toArray().contains("manual");
-        auto mode = select({"全自动 · 虚拟配液与仪器", "人工 SOP · 配液与滴定记录"});
+        auto mode = select({"全自动 · 虚拟配液与仪器", "人工 SOP · 手工记录"});
         mode->setObjectName("executionMode");
         if (canSwitch) {
             form->addWidget(field("本批执行方式", mode));
-            form->addWidget(
-                label("人工模式以已批准的人工规程记录，光度读数仍使用虚拟 UV-Vis。人工操作未经实样验证。",
-                      "micro"));
+            form->addWidget(label(
+                source.value("design").toObject().contains("autoVariant")
+                    ? "按本批选择执行，人工 SOP 可记录配液、光度与滴定原始数据。无需重新设计或预实验。"
+                    : "旧版人工规程支持配液与滴定，光度仍由虚拟 UV-Vis 读取。",
+                "micro"));
             connect(mode, &QComboBox::currentIndexChanged, quick, [quick](int i) {
                 quick->setChecked(false);
                 quick->setVisible(i == 0);

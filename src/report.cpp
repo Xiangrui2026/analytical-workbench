@@ -1,5 +1,6 @@
 #include "report.h"
 
+#include "domain/catalog.h"
 #include "domain/routine.h"
 #include "reporting/bundle.h"
 #include "reporting/paper.h"
@@ -36,6 +37,8 @@ void procedure(Paper& out, const Obj& p) {
                     " " + asText(r.value("unit"));
     }
     out.para(lots.join("      "), 18, sub);
+    if (c.value("uvMode") == "manual" && catalog::get(c.value("profile").toString()).hasOptics())
+        out.para("光度数据为人工输入，未生成合成光谱。", 18, sub);
     out.heading("分样与操作规程");
     int index = 0;
     for (auto s : steps(p))
@@ -85,9 +88,13 @@ void describe(Paper& out, const Obj& p) {
                  "      操作人 " + asText(c.value("operator")) + "      基质 " + asText(c.value("matrix")),
              20, sub);
     out.para("配液 " + QString(c.value("prepMode") == "manual" ? "人工录入" : "自动模拟") + "    滴定 " +
-                 (p.value("design").toObject()["manual"].toArray().isEmpty() ? "不适用"
-                  : c.value("titMode") == "manual"                           ? "人工录入"
-                                                                             : "自动模拟") +
+                 (!catalog::get(c.value("profile").toString()).hasTitration() ? "不适用"
+                  : c.value("titMode") == "manual"                            ? "人工录入"
+                                                                              : "自动模拟") +
+                 "    光度 " +
+                 (!catalog::get(c.value("profile").toString()).hasOptics() ? "不适用"
+                  : c.value("uvMode") == "manual"                          ? "人工录入"
+                                                                           : "自动模拟") +
                  "    误差档 " + asText(c.value("scenario")) + "    随机种子 " +
                  QString::number(c.value("seed").toInt()),
              19, sub);
@@ -239,6 +246,15 @@ void results(Paper& out, const Obj& p) {
         out.space(522);
         auto r = raw[k].toObject();
         if (r.contains("scan")) {
+            if (r.value("origin") == "MANUAL_UNVERIFIED") {
+                out.chart(k.toUpper() + "    人工输入标准曲线  R² = " + num(r.value("r2")),
+                          r.value("points").toArray(), "浓度 mg/L", "吸光度");
+                out.para("人工峰位 " + num(r.value("observedPeak")) + " nm    阴性吸光度 " +
+                             num(r.value("negativeAbs")) + "    样品吸光度 " +
+                             num(r.value("sample").toArray().at(1)),
+                         18, sub);
+                continue;
+            }
             out.chart(k.toUpper() + "    λ = " + num(r.value("wave")) +
                           " nm      R² = " + num(r.value("r2")) + "      k = " + num(r.value("slope")) +
                           "      b = " + num(r.value("intercept")),
@@ -310,7 +326,7 @@ QStringList steps(const Obj& p) {
                  asText(c.value("matrix")));
     if (c.value("prepMode") == "manual")
         list.prepend("人工配液记录　核对工作液表，填写实际移取、定容及标定值。");
-    if (c.value("titMode") != "manual" && !p.value("design").toObject()["manual"].toArray().isEmpty())
+    if (c.value("titMode") != "manual" && catalog::get(c.value("profile").toString()).hasTitration())
         list.append("滴定策略 " + asText(c.value("controller")) + "，最大步长 " + num(c.value("step")) +
                     " mL，等待 " + num(c.value("mixSec")) + " s。每个循环上限 20 mL。");
     return list;

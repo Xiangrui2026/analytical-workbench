@@ -389,7 +389,7 @@ QStringList strings(Arr a) {
 QWidget* curves(const Obj& run) {
     auto traces = run.value("traces").toArray();
     if (traces.isEmpty())
-        return label("人工读数仅包含初读、终读与空白。", "muted");
+        return label("未采集连续曲线。人工测定请查看原始读数。", "muted");
     auto w = new QWidget;
     auto l = column(w, 0, 8);
     auto menu = select({});

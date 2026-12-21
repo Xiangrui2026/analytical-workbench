@@ -11,9 +11,16 @@ QString pretty(const Obj& data) {
     return QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Indented));
 }
 QString stageLabel(const QString& stage) {
-    return QMap<QString, QString>{
-        {"propose", "需求与方法设计"}, {"select", "候选比较与选型"}, {"judge", "预实验与验证判断"},
-        {"inventory", "库存核对"},     {"hold", "已暂停"},           {"ready", "待复核"}}
+    return QMap<QString, QString>{{"propose", "需求与方法设计"},
+                                  {"select", "候选比较与选型"},
+                                  {"judge", "预实验与验证判断"},
+                                  {"pilot", "仿真通过 · 请选择预实验"},
+                                  {"manualPrep", "人工配液"},
+                                  {"manualPre", "预实验读数"},
+                                  {"manualVerify", "独立验证读数"},
+                                  {"inventory", "库存核对"},
+                                  {"hold", "已暂停"},
+                                  {"ready", "待复核"}}
         .value(stage, stage);
 }
 QString briefModel(const Obj& state) {
@@ -24,6 +31,10 @@ QString briefModel(const Obj& state) {
 } // namespace
 
 void Workspace::taskPage() {
+    if (pilotSelectionActive()) {
+        pilotPage(p.value("designerWork").toObject().value("state").toObject());
+        return;
+    }
     if (manualEditor) {
         manualTaskPage();
         return;
@@ -63,23 +74,43 @@ void Workspace::taskPage() {
         label("未给出的浓度和用量采用可复核的模拟假设。仅操作演示库存，真实实验需另行验证。", "micro"));
     if (p.contains("designerWork")) {
         auto pending = p.value("designerWork").toObject();
-        designRecord(pending.value("state").toObject(), true);
+        auto state = pending.value("state").toObject();
+        if (state.value("stage") == "pilot" || state.value("stage").toString().startsWith("manual")) {
+            auto resume = card(body, "已保存预实验进度", stageLabel(state.value("stage").toString()));
+            resume->addWidget(button("继续预实验", [this, state] {
+                if (state.value("inputHash") != hashOf(cfg())) {
+                    tip("需求已修改。恢复原需求后可继续，或按新需求重新设计。", true);
+                    return;
+                }
+                showBrief = false;
+                render(0);
+            }));
+        } else
+            designRecord(state, true);
+        if (pending.contains("issue")) {
+            auto fix = card(body, "保留进度，等待修正", pending.value("issue").toString(), "warning");
+            fix->addWidget(label("已生成带检查反馈的请求。仅重试本步，无需重复发起整个设计。", "muted"));
+        }
+        if (state.value("stage") == "ready") {
+            auto save = card(body, "方案已生成", "上次未能写入库存与工程。核查模拟库存后可直接重试保存。");
+            save->addWidget(button("重新保存方案", [this, state] { installDesign(state); }));
+        }
         if (pending.contains("messages")) {
             auto l = card(body, "断点已保留", "失败或取消后只重试当前步骤，之前的模拟和判断已保存。");
-            l->addWidget(row(
-                {button("查看待发数据",
-                        [this, pending] {
-                            dialogText(this, "本次模型输入",
-                                       pending.value("messages")
-                                           .toArray()
-                                           .last()
-                                           .toObject()
-                                           .value("content")
-                                           .toString());
-                        }),
-                 button(
-                     "继续本步", [this, pending] { guard([this, pending] { sendDesignTurn(pending); }); },
-                     "primary")}));
+            l->addWidget(
+                row({button("查看待发数据",
+                            [this, pending] {
+                                dialogText(this, "本次模型输入",
+                                           pending.value("messages")
+                                               .toArray()
+                                               .last()
+                                               .toObject()
+                                               .value("content")
+                                               .toString());
+                            }),
+                     button(
+                         "继续本步", [this, pending] { guard([this, pending] { resumeDesign(pending); }); },
+                         "primary")}));
         }
     }
     if (p.contains("designer") && !edited)
@@ -92,7 +123,27 @@ void Workspace::taskPage() {
              button(
                  "重新用模型设计", [this] { guard([this] { beginDesign(true); }); }, "secondary", "ai")}));
     }
-    if (!edited && reached(p) >= 5)
+    const auto saved = p.value("designerWork").toObject();
+    const auto pendingStage = saved.value("state").toObject().value("stage").toString();
+    const bool sameTask = saved.value("state").toObject().value("inputHash") == hashOf(cfg());
+    if (sameTask && (pendingStage == "pilot" || pendingStage.startsWith("manual"))) {
+        action("继续预实验", [this] {
+            if (p.value("designerWork").toObject().value("state").toObject().value("inputHash") !=
+                hashOf(cfg())) {
+                tip("需求已修改，请先核对当前任务。", true);
+                render(0);
+                return;
+            }
+            showBrief = false;
+            render(0);
+        });
+    } else if (sameTask && pendingStage == "ready") {
+        action("重新保存方案", [this, saved] { installDesign(saved.value("state").toObject()); });
+    } else if (saved.contains("messages") && sameTask) {
+        action(
+            saved.contains("issue") ? "带反馈重试本步" : "继续当前设计",
+            [this, saved] { resumeDesign(saved); }, true, "ai");
+    } else if (!edited && reached(p) >= 5)
         action(frozen ? "查看批准方法" : "复核方案与实验数据", [this] {
             if (p.contains("draft")) {
                 render(0);
@@ -107,6 +158,7 @@ void Workspace::taskPage() {
 
 void Workspace::beginDesign(bool external) {
     flush();
+    showBrief = false;
     if (p.contains("basis") || cfg().value("task").toString().trimmed().isEmpty())
         throw std::runtime_error("请在独立测定工程中填写研究需求。");
     if (external && (model.trimmed().isEmpty() || endpoint.trimmed().isEmpty() ||
@@ -118,6 +170,7 @@ void Workspace::beginDesign(bool external) {
     if (p.contains("designerWork")) {
         db.snapshot(p, "保留上次中断或暂缓的自动设计");
         p.remove("designerWork");
+        p.remove("pilotEntries");
         save();
     }
     Arr evidence;
@@ -163,17 +216,69 @@ void Workspace::handleTurn(Obj output) {
             checks.append(db.requirements(r.toObject(), true));
         designTurn({{"state", state}, {"inventory", checks}});
     } else if (phase == "ready") {
-        installDesign(state);
+        output["state"] = state;
+        remember("designerWork", output, "设计判断已完成，待存入工程");
+        try {
+            installDesign(state);
+        } catch (...) {
+            render(0);
+            throw;
+        }
     } else {
         output["state"] = state;
+        const auto previous = p.value("designerWork").toObject().value("state").toObject();
+        if (phase == "pilot" && previous.value("stage") != "manualPrep")
+            p.remove("pilotEntries");
+        showBrief = false;
         remember("designerWork", output, "自动设计 · " + stageLabel(phase));
         render(0);
         if (phase == "hold") {
             tip("自动设计已暂停。请检查方法范围、数据与条件。", true);
             reveal("designTrace");
-        } else
+        } else if (output.contains("messages")) {
+            if (state.value("provider") != provider || state.value("model") != model ||
+                (provider != "兼容服务" && token.isEmpty())) {
+                tip("请在模型设置恢复当前服务后继续。实验数据已保存。", true);
+                return;
+            }
             sendDesignTurn(output);
+        }
     }
+}
+void Workspace::resumeDesign(Obj pending) {
+    auto state = pending.value("state").toObject();
+    if (state.value("inputHash") != hashOf(cfg()))
+        throw std::runtime_error("任务条件已改变，请重新设计。");
+    if ((provider != "兼容服务" && token.isEmpty()) || endpoint.isEmpty() || model.isEmpty()) {
+        message = "请自行填写模型凭据，返回后继续本步。";
+        render(11);
+        return;
+    }
+    if (state.value("stage") == "propose" && state.value("version") == "cp-designer/1") {
+        // The previous release saved its request, but not a rejected response. Rebuild only the proposal.
+        beginDesign(true);
+        return;
+    }
+    sendDesignTurn(pending);
+}
+void Workspace::designIssue(const QString& message) {
+    auto work = p.value("designerWork").toObject();
+    auto msgs = work.value("messages").toArray();
+    if (msgs.size() < 2) {
+        warn(message);
+        return;
+    }
+    auto context = parse(msgs.at(1).toObject().value("content").toString().toUtf8());
+    context["validationFeedback"] = message.left(480);
+    context["repair"] = "仅修复本阶段的响应。按 schema 输出一个 JSON 对象。保持已确定的目标，使用 "
+                        "permittedProfiles，参数仅选当前方法允许的键。";
+    msgs[1] = Obj{{"role", "user"}, {"content", QString::fromUtf8(json(context))}};
+    work["messages"] = msgs;
+    work["issue"] = message.left(500);
+    remember("designerWork", work, "设计检查未通过，保留当前步骤和修正提示");
+    render(0);
+    reveal("designTrace");
+    tip("已保留进度，可带检查反馈重试这一环节。", true);
 }
 void Workspace::sendDesignTurn(Obj pending) {
     auto state = pending.value("state").toObject();
@@ -194,6 +299,8 @@ void Workspace::sendDesignTurn(Obj pending) {
             .arg(state.value("round").toInt()));
 }
 void Workspace::installDesign(Obj state) {
+    if (state.value("inputHash") != hashOf(cfg()))
+        throw std::runtime_error("当前需求与待保存的方案不一致。请恢复原需求或重新设计。");
     auto trial = state.take("trial").toObject();
     if (!state.value("checks").toObject().value("ok").toBool() ||
         !trial.value("verify").toObject().value("summary").toObject().value("ok").toBool())
@@ -201,6 +308,7 @@ void Workspace::installDesign(Obj state) {
     const auto why = briefModel(state) + " 完成设计、计算与验证判断，等待人工复核";
     auto original = p;
     original.remove("designerWork");
+    original.remove("pilotEntries");
     auto before = original;
     before["draft"] = trial.value("config");
     auto next = revisedProject(before, why, 0);
@@ -236,6 +344,8 @@ void Workspace::designRecord(const Obj& state, bool pending) {
                        pending ? "warnText" : "status");
     trace->setObjectName("designTrace");
     panel->addWidget(trace);
+    for (auto line : state.value("notices").toArray())
+        panel->addWidget(label(line.toString(), "micro"));
     auto proposal = state.value("proposal").toObject();
     if (!proposal.isEmpty()) {
         const auto method =
@@ -267,6 +377,7 @@ void Workspace::designRecord(const Obj& state, bool pending) {
     if (!rows.isEmpty()) {
         auto tableView =
             table({"候选条件", "方法", "最差偏差 %", "预计秒", "样量 mL", "判断"}, rows.size(), 4);
+        tableView->setObjectName("candidateTable");
         int i = 0;
         for (auto row : rows) {
             auto v = row.toObject();

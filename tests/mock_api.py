@@ -34,7 +34,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert "private-operator" not in str(task) and "private-sample-id" not in str(task)
             stage = task["stage"]
             calls.append(stage)
-            if stage == "evaluate":
+            if stage == "propose" and task.get("permittedProfiles") == ["panel"]:
+                valid = "validationFeedback" in task
+                reply = dict(
+                    decision="propose",
+                    profile="panel",
+                    goal="balanced",
+                    reason="水样多组分",
+                    strategy={
+                        k: "分样测定"
+                        for k in (
+                            "qualitative",
+                            "screening",
+                            "quantitative",
+                            "interference",
+                            "confirmation",
+                        )
+                    },
+                    candidates=[
+                        dict(
+                            name="候选甲",
+                            parameters={"profile": "panel" if valid else "metals", "path": "10"},
+                        ),
+                        dict(name="候选乙", parameters={"profile": "panel", "path": 11.5}),
+                    ],
+                )
+            elif stage == "evaluate":
                 assert "task" not in task and all("trials" not in m for m in task["methods"])
                 assert any(m["id"] == "copper_tit" for m in task["methods"])
                 reply = dict(id="current", reason="精密度符合模拟判据，保留筛查。")
@@ -67,7 +92,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 reply = dict(decision="select", index=1, reason="通过核查后选择较长的光程。")
             else:
                 assert stage == "judge" and task["checks"]["ok"] and task["selected"]["index"] == 1
-                assert len(task["checks"]["verify"]["values"]) == 3 and task["checks"]["maxErrorPct"] < 5
+                assert (
+                    len(task["checks"]["verify"]["values"]) in (3, 15)
+                    and task["checks"]["maxErrorPct"] < 5
+                )
                 reply = dict(
                     decision="submit", reason="三水平偏差均低于 5%。", review="确认水样形态与光程。"
                 )
@@ -143,4 +171,8 @@ if __name__ == "__main__":
             "select",
             "judge",
             "evaluate",
+            "propose",
+            "propose",
+            "select",
+            "judge",
         ]

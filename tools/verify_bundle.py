@@ -178,18 +178,34 @@ def check_pdf(path, d):
 
 def replay(data):
     c = checked(data["config"])
-    require(data["origin"] == "SIMULATED", "Replay of manually entered data is not simulation")
+    require(data["origin"] in ("SIMULATED", "MIXED_UNVERIFIED"), "Unknown origin")
     require(
         data["design"]["engine"]["digest"] == fingerprint()["digest"], "Use the archived engine revision"
     )
-    fresh = prepare(c, "batch" if c.get("routine") else "pre")
-    require(fresh["rows"] == data["prep"]["rows"], "Preparation replay")
+    inputs = data["prep"].get("manualInput")
+    require(
+        (inputs is not None) == (c["prepMode"] == "manual"), "Missing or unexpected manual preparation"
+    )
+    fresh = prepare(c, "batch" if c.get("routine") else "pre", inputs)
+    require(
+        fresh["rows"] == data["prep"]["rows"] and fresh["source"] == data["prep"]["source"],
+        "Preparation replay",
+    )
     for stage, runs, summary in stages(data):
         prep = prepare(c, "forecast") if stage == "forecast" else fresh
         redone = []
         for pos, observed in enumerate(runs):
-            result = run(c, stage, pos, prep)
-            for key in ("observations", "qc", "raw", "ok"):
+            manual = observed.get("manualInput")
+            required = (
+                stage != "forecast"
+                and bool(data["design"].get("manual"))
+                and (c["titMode"] == "manual" or c.get("uvMode") == "manual")
+            )
+            require((manual is not None) == required, "Missing or unexpected manual readings")
+            result = run(c, stage, pos, prep, manual)
+            if stage == "batch":
+                require(result["origin"] == data["origin"], "Batch origin differs from input")
+            for key in ("observations", "qc", "raw", "ok", "origin"):
                 require(observed[key] == result[key], f"Replay mismatch {stage} {pos} {key}")
             redone.append(result)
         require(summarize(c, redone) == summary, "Summary replay " + stage)
@@ -211,7 +227,11 @@ def verify(path, rerun=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--replay", action="store_true", help="Recompute with the identical simulator")
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Recompute with the identical engine and archived manual inputs",
+    )
     args = parser.parse_args()
     results = list(args.directory.rglob("SHA256SUMS"))
     if not results:

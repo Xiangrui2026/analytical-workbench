@@ -7,19 +7,45 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from verify_bundle import verify
+from verify_bundle import replay, verify
 
 
-def main(executable):
+def check_routes(reports):
+    lots = [verify(f.parent, True) for f in reports]
+    routes = {(d["config"]["profile"], d["config"]["prepMode"], bool(d.get("basis"))) for d in lots}
+    if len(lots) != 4 or routes != {
+        ("copper", "auto", False),
+        ("copper", "manual", True),
+        ("acid", "manual", False),
+        ("acid", "auto", True),
+    }:
+        raise ValueError("Missing pilot/batch execution combination")
+    if len({d.get("basis", d["approval"])["hash"] for d in lots}) != 2:
+        raise ValueError("Method revision changed during reuse")
+    hand = next(d for d in lots if d["config"]["profile"] == "copper" and d.get("basis"))
+    # Recompute from the archived operator form. No synthesized replacements.
+    hand["runs"][0]["manualInput"]["cu_read"]["sample"] += 0.1
+    try:
+        replay(hand)
+    except ValueError as exc:
+        if "Replay mismatch" in str(exc):
+            return
+        raise
+    raise ValueError("Inconsistent original reading was accepted")
+
+
+def main(executable, mode="--showcase"):
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch) / "测定与归档"
         subprocess.run(
-            [executable, "--showcase", root],
+            [executable, mode, root],
             check=True,
             timeout=155,
             env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1"),
         )
         reports = list(root.glob("reports/*/*/SHA256SUMS"))
+        if mode == "--design-test":
+            return check_routes(reports)
         if len(reports) != 3:
             raise ValueError("Expected three reports")
         lots = [verify(f.parent, True) for f in reports]
@@ -41,4 +67,4 @@ def main(executable):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

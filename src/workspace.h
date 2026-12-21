@@ -81,6 +81,13 @@ private:
     void openPhoto();
     void newProject(QString title = {});
     void taskPage();
+    bool pilotSelectionActive() const;
+    void pilotPage(const Obj& state);
+    void choosePilot(const Obj& state, QString mode);
+    void resumeDesign(Obj pending);
+    void designIssue(const QString& message);
+    void directMeasurement(QString mode);
+    bool showBrief = false;
     void designPage();
     void comparisonCard();
     void compareConditions();
@@ -92,7 +99,7 @@ private:
     void batchPage();
     void reportPage();
     void diagnostics(QVBoxLayout* where, const Obj& obj);
-    void labsheet(QVBoxLayout* where, const QString& stage, int count);
+    void labsheet(QVBoxLayout* where, const QString& stage, int count, const Obj& trial = {});
     Arr manualRows(int count) const;
     void linkPaper(Obj paper);
     void libraryPage();

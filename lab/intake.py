@@ -64,10 +64,10 @@ def document(path):
 
 def interpret(text):
     tokens = {
-        "fe": r"三价铁|铁|fe(?:\b|3)|ferric|iron",
-        "cu": r"铜|cu\b|copper",
-        "hardness": r"硬度|钙|镁|\b(ca|mg)(?!\s*[/·])\b|hardness",
-        "acid": r"盐酸|一元强酸|强酸|hcl\b|strong acid",
+        "fe": r"三价铁|铁|(?<![a-z])(?:fe|ferric|iron)(?![a-z])",
+        "cu": r"铜|(?<![a-z])(?:cu|copper)(?![a-z])",
+        "hardness": r"硬度|钙|镁|(?<![a-z0-9])(?:ca|mg)(?![a-z]|\s*(?:[/·]|[Ll]\s*[-⁻]))|hardness",
+        "acid": r"盐酸|一元强酸|强酸|(?<![a-z])hcl(?![a-z])|strong acid",
     }
     present = {tag for tag, pattern in tokens.items() if re.search(pattern, text, re.I)}
     other = re.findall(r"总铁|总铜|二价铁|锌|铬|铅|汞|镉|氨氮|硝酸|磷酸|蛋白|血清|有机酸", text)
@@ -83,6 +83,8 @@ def interpret(text):
     questions = []
     if "fe" in present and not re.search(r"三价铁|fe\s*[\(（]iii[\)）]|Fe3\+", text, re.I):
         questions.append("铁的形态需确认。可执行模板只处理 Fe(III)。")
+    if present and not profile:
+        questions.append("当前没有同时覆盖这些目标的方案，需单独评估，不能只选择部分待测物。")
     if other:
         questions.append("需单独评估以下形态、基质或目标：" + "、".join(dict.fromkeys(other)) + "。")
         profile = ""

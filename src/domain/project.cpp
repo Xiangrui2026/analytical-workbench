@@ -125,6 +125,7 @@ Obj revisedProject(const Obj& p, const QString& why, int keep) {
         fail("无效的修订起点。");
     Obj next = p;
     next.remove("designerWork");
+    next.remove("pilotEntries");
     next.remove("designer");
     next.remove("methodStudies");
     next["config"] = p.value(p.contains("draft") ? "draft" : "config");

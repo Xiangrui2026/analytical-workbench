@@ -74,6 +74,7 @@ def prepare(c, stage, manual=None):
         errors=errors,
         bias=bias if not manual else None,
         source=source,
+        **({"manualInput": manual} if manual is not None else {}),
         stage=stage,
         version="mixer/2",
     )

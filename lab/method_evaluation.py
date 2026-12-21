@@ -185,6 +185,8 @@ def experiment(c, method_ids, n, custom=None):
             names[key] = custom[key]["name"]
         else:
             raise ValueError("未知评价方法。")
-        row = evaluate(checked(c | patch | {"titMode": "auto", "prepMode": "auto"}), streams)
+        row = evaluate(
+            checked(c | patch | {"titMode": "auto", "prepMode": "auto", "uvMode": "auto"}), streams
+        )
         rows.append(row | dict(id=key, name=names[key], patch=patch, screen=False))
     return dict(rows=rows, seeds=streams, version="cp-study/1", origin="SIMULATED", n=n)
