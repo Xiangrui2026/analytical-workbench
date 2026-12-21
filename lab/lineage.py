@@ -15,6 +15,7 @@ SOURCES = (
     "profile.json",
     "protocol.py",
     "simulation.py",
+    "sample_path.py",
     "titration.py",
     "endpoint.py",
     "optics.py",

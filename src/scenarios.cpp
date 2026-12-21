@@ -353,6 +353,7 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
     draft("sample", "CU-001");
     render(0);
     image("01-brief");
+    sheet->findChild<QCheckBox*>("pauseAtPilot")->setChecked(true);
     click("offlineDesign");
     require(pilotSelectionActive() && !p.contains("prep") && !p.contains("pre"),
             "pre-experiment started without a choice");
@@ -487,6 +488,7 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
     newProject("手动预实验转全自动");
     draft("task", "测定水样一元强酸 40 mmol/L，平行测定 2 次。");
     render(0);
+    sheet->findChild<QCheckBox*>("pauseAtPilot")->setChecked(true);
     click("offlineDesign");
     click("manualPilot");
     auto pilot = [this] { return p.value("designerWork").toObject().value("state").toObject(); };
@@ -580,16 +582,7 @@ bool Workspace::networkTest(const QString& local) {
     require(nextButton->text().contains("AI"), "task does not start AI design");
     nextButton->click();
     require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "designer timeout");
-    require(pilotSelectionActive() && p.value("designerWork")
-                                              .toObject()
-                                              .value("state")
-                                              .toObject()
-                                              .value("requests")
-                                              .toArray()
-                                              .size() == 2,
-            "AI did not pause for pilot");
-    nextButton->click();
-    require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "AI pilot timeout");
+    require(!pilotSelectionActive(), "automatic mode paused for pilot");
     if (!errorText.isEmpty())
         qCritical() << errorText;
     require(reached(p) == 5 && page == 5 && !p.contains("approval"), "AI did not reach independent review");
@@ -600,11 +593,16 @@ bool Workspace::networkTest(const QString& local) {
                 !json(p).contains(token.toUtf8()),
             "AI trace or redaction");
     require(p.value("design").toObject().value("method") == "M02", "method identifier");
+    require(p.value("methodStudies").toArray().size() == 1 && !nextButton->isEnabled(),
+            "missing automated study or approval gate");
+    auto details = sheet->findChild<QPushButton*>("reviewData");
+    require(details, "missing review summary");
+    details->click();
     auto study = sheet->findChild<QPushButton*>("runStudy");
     require(study, "method experiment missing");
     study->click();
     require(pump([this] { return !lab.busy(); }), "study timeout");
-    require(p.value("methodStudies").toArray().size() == 1 && reached(p) == 5, "study recording");
+    require(p.value("methodStudies").toArray().size() == 2 && reached(p) == 5, "study recording");
     auto judge = sheet->findChild<QPushButton*>("judgeStudy");
     require(judge, "method judgment missing");
     judge->click();
@@ -616,7 +614,11 @@ bool Workspace::networkTest(const QString& local) {
     require(approve && !nextButton->isEnabled(), "human gate bypassed");
     approve->click();
     nextButton->click();
-    require(reached(p) == 6 && db.plan(planId(p)).contains("designer"), "design not approved");
+    require(pump([this] { return !lab.busy() && !running; }, 40000), "approval simulator timeout");
+    require(reached(p) == 7 && db.plan(planId(p)).contains("designer") &&
+                p.value("runs").toArray().size() == 3 &&
+                QFileInfo(p.value("file").toString()).size() > 5000,
+            "approval should run simulator and report");
     newProject("panel-recovery");
     render(0);
     auto pending = Obj{
@@ -630,15 +632,90 @@ bool Workspace::networkTest(const QString& local) {
                 "pending proposal timeout");
     };
     drive();
-    require(p.value("designerWork").toObject().contains("issue"), "invalid profile must prompt correction");
-    drive();
-    require(pilotSelectionActive() && !p.contains("prep"), "failed to recover legacy panel");
-    drive();
+    require(p.value("designer").toObject().value("repairs").toArray().size() == 1,
+            "legacy panel should self-correct once");
     require(reached(p) == 5 && cfg().value("profile") == "panel" && !p.contains("designerWork"),
             "failed to reach review");
+    auto design = p.value("design").toObject();
+    require(design.value("textAudit").toArray().size() == 2, "conflict checks not applied");
+    require(!json(design.value("strategy").toObject()).contains("pH 7") && !p.value("designer")
+                                                                                .toObject()["selection"]
+                                                                                .toObject()["reason"]
+                                                                                .toString()
+                                                                                .contains("1.87 mg/L"),
+            "incorrect endpoint or statistics in review");
+    require(json(p.value("designer").toObject()).contains("pH 7") &&
+                json(p.value("designer").toObject()).contains("1.87 mg/L"),
+            "original reply not preserved");
+    require(!reconcileDesign(p), "text reconciliation must be idempotent");
+    auto consent = sheet->findChild<QCheckBox*>("approve");
+    require(consent && !nextButton->isEnabled(), "autonomous review gate");
+    consent->click();
+    nextButton->click();
+    require(pump([this] { return !lab.busy() && !running; }, 45000), "panel simulator timeout");
+    require(reached(p) == 7 && p.value("summary").toObject()["ok"].toBool(), "approved panel batch");
     endpoint = local + "/fail";
     modelChat(Arr{Obj{{"role", "user"}, {"content", "fail"}}}, [](QString) {});
     idle();
     require(errorText.contains("401") && !feedback->text().contains(token), "redacted 401");
+    return true;
+}
+
+bool Workspace::reviewExample(const QString& folder, QString key) {
+    testing = true;
+    token = key;
+    const bool external = !key.isEmpty();
+    require(provider == "DeepSeek" && endpoint == "https://api.deepseek.com",
+            "trial must use official provider");
+    draft("name", external ? "多组分水样 · DeepSeek 审核示例" : "多组分水样 · 本地演练");
+    draft("task", "模拟水样中的 Fe(III) 约 30 mg/L、可显色铜 1.6 mg/L、钙 48.1 mg/L、镁 12.2 "
+                  "mg/L。设计定性、现场快检和定量方案，说明各组分预处理和干扰控制，平行测定 3 次。");
+    draft("sample", "SIM-006");
+    resize(1280, 850);
+    render(0);
+    QApplication::processEvents();
+    require(grab().save(folder + "/01-brief.png"), "brief preview");
+    beginDesign(external);
+    require(pump([this] { return !lab.busy() && activeReply.isNull() && !running; }, 420000),
+            "design timeout");
+    token.clear();
+    auto checkpoint = p.value("designerWork").toObject();
+    auto state = checkpoint.value("state").toObject();
+    if (reached(p) != 5 || page != 5) {
+        qWarning().noquote() << "Stopped at" << state.value("stage").toString() << errorText.left(120)
+                             << checkpoint.value("issue").toString().left(160)
+                             << state.value("reason").toString().left(140);
+        return false;
+    }
+    require(!p.contains("approval") && !nextButton->isEnabled() && !p.contains("runs"),
+            "must await human review");
+    require(!external || !json(p).contains(key.toUtf8()), "unexpected credential");
+    return reviewPreview(folder);
+}
+
+bool Workspace::reviewPreview(const QString& folder) {
+    testing = true;
+    require(page == 5 && reached(p) == 5 && !p.contains("approval") && !p.contains("runs") &&
+                p.value("designer").toObject().value("autonomous").toBool() &&
+                cfg().value("sample") == "SIM-006",
+            "expected the unapproved synthetic review example");
+    auto next = p;
+    if (reconcileDesign(next)) {
+        db.archiveAndSave(p, next, "保留初次模型说明，核对示例规程");
+        p = next;
+    }
+    resize(1280, 850);
+    render(5);
+    QApplication::processEvents();
+    require(grab().save(folder + "/02-review.png"), "review preview");
+    require(report::sop(p, folder + "/SOP-review.pdf"), "SOP preview");
+    require(scroll->horizontalScrollBar()->maximum() == 0, "horizontal overflow");
+    resize(1050, 700);
+    QApplication::processEvents();
+    require(scroll->horizontalScrollBar()->maximum() == 0, "compact overflow");
+    auto design = p.value("designer").toObject();
+    qInfo() << "REVIEW OK" << design.value("requests").toArray().size() << "accepted requests,"
+            << design.value("repairs").toArray().size() << "repairs," << design.value("round").toInt()
+            << "rounds";
     return true;
 }

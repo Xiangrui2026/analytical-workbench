@@ -16,6 +16,7 @@ Obj parse(const QByteArray& data);
 QString asText(QJsonValue v);
 void logEvent(Obj& project, const QString& text);
 Obj freshProject();
+bool reconcileDesign(Obj& project);
 int reached(const Obj& record);
 QString methodHash(const Obj& record);
 QString planId(const Obj& record);

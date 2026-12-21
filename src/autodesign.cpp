@@ -52,8 +52,9 @@ void Workspace::taskPage() {
         intro->addWidget(
             label("已提取 " + asText(p.value("document").toObject().value("file")) + "，发送前请核对简报。",
                   "micro"));
-    auto plan = card(body, "自动设计",
-                     "模型提出候选条件，程序独立计算和核查，模型据数据选型并判断，最后由你复核。", "mint");
+    auto plan =
+        card(body, "自动设计 · 只需最终审核",
+             "前处理与候选方案  →  模拟选型  →  配液、预实验与验证  →  审核后模拟测定并归档", "mint");
     auto setup = button("模型设置", [this] { go(11); }, "secondary", "ai");
     auto local =
         button("离线自动试跑", [this] { guard([this] { beginDesign(false); }); }, "secondary", "play");
@@ -67,11 +68,14 @@ void Workspace::taskPage() {
         "ghost");
     more->setObjectName("manualEditor");
     plan->addWidget(row({label(provider + "  /  " + model, "heading"), nullptr, setup, local, more}));
-    plan->addWidget(label("使用模型会发送上方需求与基质、模拟参数、题录和质控摘要。通常 3 次请求，最多 1 "
-                          "轮修订。离线试跑使用本地算法，不调用大模型。",
-                          "muted"));
-    plan->addWidget(
-        label("未给出的浓度和用量采用可复核的模拟假设。仅操作演示库存，真实实验需另行验证。", "micro"));
+    auto manual = new QCheckBox("预实验前暂停，改用人工 SOP 或查看模拟数据");
+    manual->setChecked(pauseAtPilot);
+    manual->setObjectName("pauseAtPilot");
+    connect(manual, &QCheckBox::toggled, this, [this](bool on) { pauseAtPilot = on; });
+    plan->addWidget(manual);
+    plan->addWidget(label("模型接收需求、基质、参数、题录与质控摘要。通常 3 次请求，可修订 1 "
+                          "轮，格式错误自动纠正 1 次。离线试跑不调用模型。",
+                          "micro"));
     if (p.contains("designerWork")) {
         auto pending = p.value("designerWork").toObject();
         auto state = pending.value("state").toObject();
@@ -190,11 +194,13 @@ void Workspace::beginDesign(bool external) {
         if (evidence.size() >= 17)
             break;
     }
-    designTurn({{"mode", external ? "llm" : "local"}, {"evidence", evidence}});
+    expandedReview = false;
+    designTurn(
+        {{"mode", external ? "llm" : "local"}, {"evidence", evidence}, {"autonomous", !pauseAtPilot}});
 }
 void Workspace::designTurn(Obj input) {
     request("auto_design", input, [this](Obj response) { handleTurn(response); });
-    tip("计算机正在检查条件、仿真和评价候选方法…");
+    tip("正在计算候选、核查库存及运行模拟实验…");
 }
 void Workspace::handleTurn(Obj output) {
     auto state = output.value("state").toObject();
@@ -210,6 +216,16 @@ void Workspace::handleTurn(Obj output) {
     }
     if (state.value("inputHash") != hashOf(cfg()))
         throw std::runtime_error("任务条件已改变，请重新设计。");
+    if (output.contains("messages")) {
+        auto msgs = output.value("messages").toArray();
+        auto system = msgs.at(0).toObject();
+        system["content"] =
+            system.value("content").toString() +
+            " 仪器约定：pH 7 穿越仅用于一元强酸。硬度和钙为不同分样，用络合响应确定终点。统计字段 "
+            "bias、worst、errorPct、rsd、recovery 均以 % 表示。不要在偏差后写浓度单位。";
+        msgs[0] = system;
+        output["messages"] = msgs;
+    }
     if (phase == "inventory") {
         Arr checks;
         for (auto r : state.value("records").toArray())
@@ -254,7 +270,8 @@ void Workspace::resumeDesign(Obj pending) {
         render(11);
         return;
     }
-    if (state.value("stage") == "propose" && state.value("version") == "cp-designer/1") {
+    if (state.value("stage") == "propose" &&
+        (state.value("version") == "cp-designer/1" || state.value("version") == "cp-designer/2")) {
         // The previous release saved its request, but not a rejected response. Rebuild only the proposal.
         beginDesign(true);
         return;
@@ -275,7 +292,22 @@ void Workspace::designIssue(const QString& message) {
     msgs[1] = Obj{{"role", "user"}, {"content", QString::fromUtf8(json(context))}};
     work["messages"] = msgs;
     work["issue"] = message.left(500);
+    auto state = work.value("state").toObject();
+    auto repairs = state.value("repairs").toArray();
+    const bool retry = state.value("autonomous").toBool() && repairs.isEmpty() &&
+                       !message.contains("引擎已变更") && !message.contains("超时");
+    if (retry) {
+        repairs.append(
+            Obj{{"at", stamp()}, {"stage", state.value("stage")}, {"reason", message.left(300)}});
+        state["repairs"] = repairs;
+        work["state"] = state;
+    }
     remember("designerWork", work, "设计检查未通过，保留当前步骤和修正提示");
+    if (retry) {
+        sendDesignTurn(work);
+        tip("已反馈具体问题，模型正在自动修正本步。");
+        return;
+    }
     render(0);
     reveal("designTrace");
     tip("已保留进度，可带检查反馈重试这一环节。", true);
@@ -317,6 +349,17 @@ void Workspace::installDesign(Obj state) {
     next.remove("methodNote");
     state["completed"] = stamp();
     next["designer"] = state;
+    if (trial.contains("study")) {
+        auto study = trial.value("study").toObject();
+        auto selected = state.value("selection").toObject()["index"].toInt();
+        auto chosen = state.value("overview").toArray().at(selected).toObject();
+        study["at"] = stamp();
+        study["judgment"] = Obj{{"id", study.value("selected")},
+                                {"display", chosen.value("name")},
+                                {"reason", state.value("judgment").toObject().value("reason")},
+                                {"model", briefModel(state)}};
+        next["methodStudies"] = Arr{study};
+    }
     for (auto k : {"design", "forecast", "pre", "verify"})
         next[k] = trial.value(k);
     next["step"] = 5;
@@ -325,12 +368,14 @@ void Workspace::installDesign(Obj state) {
         logEvent(next, stageLabel(a.value("stage").toString()) + " · " +
                            a.value("reply").toObject().value("reason").toString());
     }
+    reconcileDesign(next);
     db.applyPreparation(next, trial.value("prep").toObject(),
                         original.contains("design") ? original : Obj{});
     p = next;
     selectedRun = 0;
     updateSelector();
-    message = "计算和独立验证已完成。请复核设计依据、方法评价和操作规程。";
+    expandedReview = false;
+    message = "计算与验证完成。请审核处理步骤、数据与适用范围。";
     render(5);
 }
 void Workspace::designRecord(const Obj& state, bool pending) {
@@ -361,7 +406,11 @@ void Workspace::designRecord(const Obj& state, bool pending) {
             panel->addWidget(
                 label(strings(state.value("intent").toObject().value("questions").toArray()).join("  "),
                       "warnText"));
-        auto strategy = proposal.value("strategy").toObject();
+        auto strategy = pending ? proposal.value("strategy").toObject()
+                                : p.value("design").toObject().value("strategy").toObject();
+        if (!pending)
+            for (auto item : p.value("design").toObject().value("textAudit").toArray())
+                panel->addWidget(label(item.toString(), "warnText"));
         for (auto key :
              QStringList{"qualitative", "screening", "quantitative", "interference", "confirmation"}) {
             auto caption = QMap<QString, QString>{{"qualitative", "定性"},
@@ -376,20 +425,32 @@ void Workspace::designRecord(const Obj& state, bool pending) {
     const auto rows = state.value("overview").toArray();
     if (!rows.isEmpty()) {
         auto tableView =
-            table({"候选条件", "方法", "最差偏差 %", "预计秒", "样量 mL", "判断"}, rows.size(), 4);
+            table({"候选条件", "方法", "初筛偏差 %", "预计秒", "样量 mL", "结论"}, rows.size(), 4);
         tableView->setObjectName("candidateTable");
+        auto evaluations =
+            state.value("checks").toObject().value("evaluation").toObject().value("methods").toArray();
         int i = 0;
         for (auto row : rows) {
             auto v = row.toObject();
             auto status =
                 v.value("eligible").toBool() ? "通过" : strings(v.value("errors").toArray()).join("，");
-            if (state.value("selection").toObject().value("index").toInt(-1) == i)
+            bool chosen = state.value("selection").toObject().value("index").toInt(-1) == i;
+            if (chosen)
                 status = "选定";
+            if (v.value("eligible").toBool() && i < evaluations.size()) {
+                auto result = evaluations.at(i).toObject();
+                status =
+                    result.value("eligible").toBool() ? (chosen ? "复评选定" : "复评通过") : "复评未过";
+            }
+            auto name = QString::number(i) + "  " + asText(v.value("name"));
             populate(tableView, i++,
-                     {asText(v.value("name")), asText(v.value("technique")), showNumber(v.value("worst")),
+                     {name, asText(v.value("technique")), showNumber(v.value("worst")),
                       showNumber(v.value("time")), showNumber(v.value("volume")), status});
         }
         panel->addWidget(tableView);
+        if (!evaluations.isEmpty())
+            panel->addWidget(label(
+                "初筛与独立复评使用不同模拟样本。模型说明仅供复核，偏差单位为 %，以计算表为准。", "micro"));
     }
     if (state.contains("selection"))
         panel->addWidget(label(state.value("selection").toObject().value("reason").toString(), "muted"));

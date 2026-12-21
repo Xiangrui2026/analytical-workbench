@@ -50,6 +50,8 @@ void procedure(Paper& out, const Obj& p) {
             out.para(strategy.value(k).toString(), 19, sub);
     }
     out.heading("方法边界与复核");
+    for (auto note : p.value("design").toObject().value("textAudit").toArray())
+        out.para(note.toString(), 18, amber);
     for (auto n : p.value("design").toObject()["notes"].toArray())
         out.para(n.toString(), 19, sub);
     if (p.contains("designer")) {
@@ -59,6 +61,8 @@ void procedure(Paper& out, const Obj& p) {
                      ? "模型  " + asText(state.value("provider")) + " / " + asText(state.value("model"))
                      : "离线自动寻优",
                  19, sub);
+        out.para("以下为设计判断摘要。相对偏差单位为 %，以独立计算表为准。原始模型回复见工程内的设计记录。",
+                 18, sub);
         out.para(state.value("selection").toObject().value("reason").toString(), 19);
         out.para(state.value("judgment").toObject().value("reason").toString(), 19);
         out.para("复核重点  " + state.value("judgment").toObject().value("review").toString(), 19, sub);

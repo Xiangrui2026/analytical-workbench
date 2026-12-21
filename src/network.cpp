@@ -46,7 +46,7 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    req.setRawHeader("User-Agent", "ChemPilot/0.5 (analytical research desktop)");
+    req.setRawHeader("User-Agent", "ChemPilot/0.6 (analytical research desktop)");
     req.setRawHeader("Accept", "application/json");
     req.setTransferTimeout(post.isEmpty() ? 22000 : 90000);
     bool enable = nextButton->isEnabled();
@@ -274,6 +274,10 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
     if (!token.isEmpty())
         r.setRawHeader("Authorization", "Bearer " + token.trimmed().toUtf8());
     Obj payload{{"model", model.trimmed()}, {"messages", messages}, {"stream", false}};
+    if (provider == "DeepSeek" && address.host().compare("api.deepseek.com", Qt::CaseInsensitive) == 0) {
+        payload["response_format"] = Obj{{"type", "json_object"}};
+        payload["thinking"] = Obj{{"type", "disabled"}};
+    }
     sendWeb(r, json(payload), [this, accept](Obj doc) {
         const auto choices = doc.value("choices").toArray();
         if (choices.isEmpty())
@@ -315,8 +319,8 @@ void Workspace::aiPage() {
     auto panel = card(body, "自动设计范围",
                       "只在任务页点击使用所选模型时发送。模型会提出可执行参数、比较计算结果，并据预实验数据"
                       "决定送审、修订或暂停。");
-    panel->addWidget(label(
-        "通常 3 次请求，允许 1 轮修订，正常流程最多 5 次。不会调用真实仪器。重复测定无需模型。", "status"));
+    panel->addWidget(
+        label("通常 3 次请求，允许 1 轮修订和 1 次自动纠错。仅操作模拟器。复用无需模型。", "status"));
     panel->addWidget(label("发送研究需求、基质、情景参数、已选题录、程序计算的候选比较与质控摘要。请先从需"
                            "求和基质中移除敏感内容。不会上传文件原件、真实库存、样品号或操作人字段。",
                            "muted"));

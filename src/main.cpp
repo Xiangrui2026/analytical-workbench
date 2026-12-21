@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QMessageBox>
 #include <QStandardPaths>
@@ -43,6 +44,33 @@ int main(int argc, char** argv) {
             }
             tools.show();
             return app.exec();
+        }
+        if (args.size() == 3 && args.at(1) == "--reopen-review") {
+            QDir dir(args.at(2));
+            if (!dir.exists("pilot.sqlite") || dir.exists("SOP-review.pdf") || dir.exists("02-review.png"))
+                return 2;
+            Workspace w(dir.absolutePath());
+            w.show();
+            app.processEvents();
+            return w.reviewPreview(dir.absolutePath()) ? 0 : 1;
+        }
+        if (args.size() == 3 && (args.at(1) == "--deepseek-trial" || args.at(1) == "--review-example")) {
+            QString key;
+            if (args.at(1) == "--deepseek-trial") {
+                QFile input;
+                if (!input.open(stdin, QIODevice::ReadOnly))
+                    return 2;
+                key = QString::fromUtf8(input.readLine(512)).trimmed();
+                if (key.size() < 10 || key.contains(" "))
+                    return 2;
+            }
+            QDir dir(args.at(2));
+            if (dir.exists() || !dir.mkpath("."))
+                return 2;
+            Workspace w(dir.absolutePath());
+            w.show();
+            app.processEvents();
+            return w.reviewExample(dir.absolutePath(), key) ? 0 : 1;
         }
         if (args.contains("--workflow-test") || args.contains("--showcase") ||
             args.contains("--network-test") || args.contains("--design-example") ||

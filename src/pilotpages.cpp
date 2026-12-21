@@ -637,8 +637,22 @@ void Workspace::experimentPage() {
 }
 void Workspace::reviewPage() {
     auto c = cfg(), d = p.value("design").toObject();
-    auto header = card(body);
     bool signedOff = p.value("approval").toObject()["hash"].toString() == methodHash(p);
+    auto state = p.value("designer").toObject();
+    bool automatic = state.value("autonomous").toBool();
+    if (automatic && !expandedReview && !signedOff) {
+        compactReview(state);
+        return;
+    }
+    auto header = card(body);
+    if (automatic && !signedOff)
+        header->addWidget(button(
+            "返回审核摘要",
+            [this] {
+                expandedReview = false;
+                render(5);
+            },
+            "secondary"));
     header->addWidget(row({label(c.value("name").toString(), "heading"),
                            badge(signedOff ? "已确认" : "等待确认", signedOff ? "good" : "warning")}));
     header->addWidget(label("样品 " + asText(c.value("sample")) + "    ·    操作人 " +
@@ -703,7 +717,14 @@ void Workspace::reviewPage() {
         review->addWidget(check);
         check->setObjectName("approve");
         connect(check, &QCheckBox::toggled, nextButton, &QPushButton::setEnabled);
-        action("确认最终方案", [this] { sign(); }, false, "check");
+        action(
+            automatic ? "批准并模拟测定" : "确认最终方案",
+            [this, automatic] {
+                sign();
+                if (automatic && page == 6)
+                    batch();
+            },
+            false, "check");
     }
 }
 void Workspace::sign() {

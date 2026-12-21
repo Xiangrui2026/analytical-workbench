@@ -16,6 +16,8 @@ public:
     bool workflowTest(const QString& output, bool capture);
     bool designerTest(const QString& folder, bool capture);
     bool networkTest(const QString& endpoint);
+    bool reviewExample(const QString& folder, QString key);
+    bool reviewPreview(const QString& folder);
 
 protected:
     void closeEvent(QCloseEvent*) override;
@@ -42,6 +44,8 @@ private:
     QString provider = "DeepSeek", model = "deepseek-flash", endpoint = "https://api.deepseek.com", token;
     QString query, engine = "Crossref", openAlexKey;
     bool manualEditor = false;
+    bool pauseAtPilot = false, expandedReview = false;
+    void compactReview(const Obj& state);
     Arr results;
     bool inventoryDemo = false;
     int selectedRun = 0;

@@ -99,6 +99,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 reply = dict(
                     decision="submit", reason="三水平偏差均低于 5%。", review="确认水样形态与光程。"
                 )
+            if stage == "propose" and "workflow" in task["schema"]:
+                reply["workflow"] = {
+                    "sampling": "采样并登记",
+                    "preservation": "检查保存记录",
+                    "pretreatment": "先混匀再分样，保留原始形态。",
+                    "quality": "同程空白、加标与独立标准",
+                    "reporting": "回算数据并分类留样",
+                }
+                reply["evaluationRepeats"] = 4
+                if task["permittedProfiles"] == ["panel"]:
+                    reply["strategy"]["qualitative"] = "样品与空白对照；EDTA 滴定 pH 7 穿越，记录硬度。"
+            if stage == "select" and task.get("profile") == "panel":
+                reply["reason"] = "钙偏差约 1.87 mg/L，优先保留该条件。"
+            if stage == "judge":
+                assert task["checks"]["evaluation"]["n"] == 4
+                assert task["checks"]["pre"]["controls"]["processBlank"]
+                assert task["samplePath"]["steps"]["pretreatment"].startswith("先混匀")
             self.data(
                 {
                     "choices": [
@@ -158,7 +175,7 @@ if __name__ == "__main__":
         addr = f"http://127.0.0.1:{server.server_port}"
         subprocess.run(
             [sys.argv[1], "--network-test", addr],
-            timeout=48,
+            timeout=100,
             check=True,
             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         )

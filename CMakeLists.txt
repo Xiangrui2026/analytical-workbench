@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AnalyticalWorkbench VERSION 0.5.0 LANGUAGES CXX)
+project(AnalyticalWorkbench VERSION 0.6.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -10,7 +10,7 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Sql Network Svg)
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 add_library(chem STATIC src/chem.cpp)
 target_include_directories(chem PUBLIC src)
-add_library(domain STATIC src/domain/project.cpp src/domain/routine.cpp src/domain/catalog.cpp)
+add_library(domain STATIC src/domain/project.cpp src/domain/routine.cpp src/domain/catalog.cpp src/domain/reconcile.cpp)
 target_include_directories(domain PUBLIC src)
 target_link_libraries(domain PUBLIC Qt6::Core)
 
@@ -29,6 +29,7 @@ qt_add_executable(chempilot WIN32 src/main.cpp src/window.cpp src/plots.cpp
     src/designpages.cpp
     src/comparison.cpp
     src/pilotpages.cpp
+    src/reviewsummary.cpp
     src/batchpages.cpp
     src/report.cpp
     src/reporting/bundle.cpp
@@ -81,6 +82,8 @@ if(BUILD_TESTING)
   set_tests_properties(automatic_design PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 130)
   add_test(NAME report_replay COMMAND ${Python3_EXECUTABLE} -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/tests/exports.py $<TARGET_FILE:chempilot>)
   set_tests_properties(report_replay PROPERTIES TIMEOUT 210)
+  add_test(NAME review_replay COMMAND ${Python3_EXECUTABLE} -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/tests/review_replay.py $<TARGET_FILE:chempilot>)
+  set_tests_properties(review_replay PROPERTIES TIMEOUT 120)
   add_test(NAME local_api COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_api.py $<TARGET_FILE:chempilot>)
   set_tests_properties(workflow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 150)
   set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

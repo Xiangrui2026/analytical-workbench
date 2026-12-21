@@ -22,12 +22,13 @@ from design_contract import (
 from instruments import prepare
 from lineage import fingerprint
 from measurement import campaign, challenge
-from method_evaluation import evaluate, seeds
+from method_evaluation import evaluate, experiment, seeds
 from planner import rank, settings
 from protocol import ACTIONS, BRANCHES, PROFILES, UV, checked, plan
 from review import diagnose, graph, impact
+from sample_path import path, with_steps
 
-VERSION = "cp-designer/2"
+VERSION = "cp-designer/3"
 
 
 def local(state):
@@ -168,9 +169,13 @@ def compute(state, answer):
     d["method"] = METHODS[c["profile"]]
     d["strategy"] = state["proposal"]["strategy"]
     d["executionOptions"] = ["manual", "auto"]
+    flow = path(c, state["proposal"], state["candidates"][i])
+    d["samplePath"] = flow
+    require(abs(flow["perRunMl"] * (c["n"] + 3) - d["volume"]) < 0.001, "分样用量核算不一致。")
     for mode in ("manual", "auto"):
         variant = plan(c | dict(prepMode=mode, titMode=mode, uvMode=mode))
-        d[mode + "Variant"] = {k: variant[k] for k in ("sop", "sequenceIndex", "manual")}
+        d[mode + "Variant"] = with_steps(variant, flow)
+    d.update(d["autoVariant"])
     trial = dict(config=c, design=d)
     state.update(
         stage="pilot",
@@ -180,6 +185,41 @@ def compute(state, answer):
     )
     # Complete forecast and enforce its limits before any preparation or pilot.
     measure_stage(state, "forecast")
+    if state.get("autonomous") and state["stage"] == "pilot":
+        independent_study(state)
+        if state["checks"]["ok"]:
+            pilot_step(state, {"pilotMode": "auto"})
+        else:
+            state["stage"] = "judge"
+
+
+def independent_study(state):
+    """Retest all candidates on a separate random stream, including inexpensive screening."""
+    # Apply each candidate to the original defaults, never the winning patch.
+    c = state["base"]
+    if c["profile"] == "copper_tit":
+        c = c | {"profile": "copper"}
+    candidates = {f"candidate{i}": opt for i, opt in enumerate(state["candidates"])}
+    methods = list(candidates)
+    if any(k in UV for k in BRANCHES[c["profile"]]):
+        methods += ["log", "visual"]
+    n = state["proposal"].get("evaluationRepeats", 4)
+    study = experiment(c, methods, n, candidates)
+    winner = state["selection"]["index"]
+    study["selected"] = f"candidate{winner}"
+    study["automatic"] = True
+    state["trial"]["study"] = study
+    summary = []
+    for row in study["rows"]:
+        compact = {k: row[k] for k in ("id", "name", "eligible", "screen", "errors") if k in row}
+        compact["stats"] = [
+            {k: v for k, v in stat.items() if k not in ("readings", "series")} for stat in row["stats"]
+        ]
+        summary.append(compact)
+    checks = state["checks"]
+    checks["evaluation"] = dict(n=n, methods=summary, selected=study["selected"])
+    if not study["rows"][winner]["eligible"]:
+        checks.update(ok=False, failures=["已选条件未通过独立方法评价，检查评价记录并修订。"])
 
 
 def measure_stage(state, phase, manuals=None):
@@ -198,7 +238,7 @@ def measure_stage(state, phase, manuals=None):
         qcFailures=[q["name"] for q in metrics if not q["ok"]],
         controls={
             kind: [q["value"] for q in metrics if q["kind"] == kind]
-            for kind in ("refPct", "recPct", "blank")
+            for kind in ("refPct", "recPct", "blank", "processBlank")
         },
     )
     if phase in ("forecast", "verify"):
@@ -223,7 +263,7 @@ def measure_stage(state, phase, manuals=None):
 
 
 def pilot_step(state, req):
-    """Only an explicit desktop action can cross this boundary. Model replies cannot start a pilot."""
+    """Only the simulator policy or an explicit desktop choice can start a pilot."""
     trial = state["trial"]
     c = trial["config"]
     step = state["stage"]
@@ -350,7 +390,11 @@ def turn(req):
     state = req.get("state")
     if not state:
         c, intent = initial(req["config"])
+        autonomous = req.get("autonomous") is True
+        if autonomous:
+            c["sampleModel"] = "cp-sample/1"
         state = dict(
+            autonomous=autonomous,
             version=VERSION,
             base=c,
             intent=intent,

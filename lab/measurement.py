@@ -8,6 +8,7 @@ from statistics import fmean, stdev
 from instruments import fault, manual_titration, noise_scale, optics, prepare, stream, titrate
 from optics import manual_optics
 from protocol import CA, CACO3, CU, LABEL, MG, TIT, UNITS, UV, channels, plan, truth
+from sample_path import processed, transfer
 
 
 def challenge(c, stage, index):
@@ -28,7 +29,7 @@ def challenge(c, stage, index):
     )
 
 
-def titration_panel(c, stage, idx, b, prep, manual, retain):
+def titration_panel(c, stage, idx, b, prep, manual, retain, process=None):
     typ = "naoh" if b == "acid" else "edta"
     row = next(r for r in prep["rows"] if r["key"] == typ)
     nominal = row["target"]
@@ -46,6 +47,7 @@ def titration_panel(c, stage, idx, b, prep, manual, retain):
         if manual is not None:
             return manual_titration(manual, b + "_" + role)
         if role != "reference":
+            level = processed(level, nominal * 20 / c["aliquot"], process)
             if fault(c, stage, "matrix"):
                 level *= 0.995 if "matrix" in c["actions"] else 0.83
             if fault(c, stage, "interferent") or fault(c, stage, "unknown"):
@@ -136,11 +138,12 @@ def run(c, stage, index, prep, manual=None, retain=True):
         observations.append(item)
 
     for b in channels(c):
+        process = transfer(c, stage, index, b) if (not hand_uv if b in UV else manual is None) else None
         if b in UV:
             data = (
                 manual_optics(c, b, prep, manual)
                 if hand_uv
-                else optics(c, stage, index, b, level[b], prep, retain)
+                else optics(c, stage, index, b, level[b], prep, retain, process)
             )
             check(b, "curve", "校准 R²", data["r2"], f"≥ {c['minR2']:g}", data["r2"] >= c["minR2"])
             check(
@@ -158,7 +161,7 @@ def run(c, stage, index, prep, manual=None, retain=True):
             offset = data["observedPeak"] - UV[b][0]
             check(b, "peak", "峰位偏移 / nm", offset, "± 6", abs(offset) <= 6)
         else:
-            data = titration_panel(level, stage, index, b, prep, manual, retain)
+            data = titration_panel(level, stage, index, b, prep, manual, retain, process)
             check(b, "end", "已读取终点", int(data["value"] is not None), "1", data["value"] is not None)
             if data["value"] is not None:
                 check(b, "blank", "空白 / mL", data["blank"], "≤ 0.05", data["blank"] <= 0.05)
@@ -191,6 +194,10 @@ def run(c, stage, index, prep, manual=None, retain=True):
                     drift += 0.008 if "drift" in c["actions"] else 0.7
                 data["sensorReturn"] = drift
                 check(b, "return", "回测偏移", drift, "± 0.02", abs(drift) <= 0.02)
+        if process:
+            data["processing"] = process
+            blank = process["blankFraction"] * 100
+            check(b, "processBlank", "过程空白 / % FS", blank, "≤ 0.2", blank <= 0.2)
         raw[b] = data
         if data["value"] is not None:
             for field, name in [("refPct", "独立核查 / %"), ("recPct", "加标回收 / %")]:

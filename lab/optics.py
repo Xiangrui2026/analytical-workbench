@@ -6,6 +6,7 @@ import math
 from statistics import fmean
 
 from protocol import UV
+from sample_path import processed
 from simulation import fault, noise_scale, stream
 
 
@@ -24,7 +25,7 @@ def fit(points):
     return slope, intercept, 1 - sum(x * x for x in residuals) / yy, residuals
 
 
-def optics(c, stage, index, b, value, prep, retain=True):
+def optics(c, stage, index, b, value, prep, retain=True, process=None):
     peak, top, *_ = UV[b]
     rng = stream(c, stage, index, b + ".optical")
     scale = noise_scale(c)
@@ -79,9 +80,14 @@ def optics(c, stage, index, b, value, prep, retain=True):
         points.append([row["use"], raw[-1][1]])
     k, intercept, r2, residuals = fit(points)
     x = value / c["dilution"] * (1 + rng.gauss(0, 0.00045 * scale))
+    x = processed(x, top, process)
     sample = observe(wave, x, 0.64, True)
     ref = observe(wave, top * 0.45, 0.78)
-    spike = observe(wave, x + top * 0.15, 0.9, True) if c["spike"] else None
+    spike = (
+        observe(wave, x + top * 0.15 * (process["retainedFraction"] if process else 1), 0.9, True)
+        if c["spike"]
+        else None
+    )
     end = observe(wave, 0, 1)
 
     def inv(p):

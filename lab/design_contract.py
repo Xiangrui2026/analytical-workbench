@@ -11,6 +11,7 @@ import re
 
 from intake import interpret
 from protocol import CHOICES, DEFAULTS, LIMITS, PROFILES, TIT, UV, channels, checked
+from sample_path import DESCRIPTIONS, STEPS
 
 FIELDS = ("qualitative", "screening", "quantitative", "interference", "confirmation")
 OPTICAL = ("dilution", "path")
@@ -155,6 +156,29 @@ def canonical_answer(answer, state):
     if mode == "revise" and answer.get("action") is None:
         answer["action"] = ""
     if mode == "propose" and stage == "propose":
+        if state.get("autonomous"):
+            strategy = answer.get("strategy")
+            workflow = answer.get("workflow", {})
+            if type(workflow) is not dict:
+                raise ValueError("workflow 需按采样、保存、预处理、质控和归档分别说明。")
+            if type(strategy) is dict:
+                for k in STEPS:
+                    if k in strategy:
+                        workflow.setdefault(k, strategy.pop(k))
+            require(set(workflow) <= set(STEPS), "workflow 仅按给定键组织。")
+            if state["mode"] == "llm":
+                require(
+                    "pretreatment" in workflow,
+                    "请在 workflow.pretreatment 给出针对试样和目标的预处理方案。",
+                )
+            for k in workflow:
+                workflow[k] = string(workflow[k], k, 600)
+            answer["workflow"] = workflow
+            n = answer.get("evaluationRepeats", 4)
+            if isinstance(n, str) and n.strip().isdigit() and len(n.strip()) <= 2:
+                n = int(n)
+            require(type(n) is int and 3 <= n <= 20, "评价平行数必须在 3–20 之间。")
+            answer["evaluationRepeats"] = n
         if "profile" not in answer and state["intent"]["profile"]:
             inferred = state["intent"]["profile"]
             require(
@@ -182,7 +206,8 @@ def canonical_answer(answer, state):
 
 def configure(c, intent, answer):
     require(
-        set(answer) == {"decision", "profile", "goal", "strategy", "candidates", "reason"},
+        set(answer) - {"workflow", "evaluationRepeats"}
+        == {"decision", "profile", "goal", "strategy", "candidates", "reason"},
         "设计字段不完整或含额外字段。",
     )
     key = answer["profile"]
@@ -215,8 +240,9 @@ def configure(c, intent, answer):
 
 def normalize_candidate(c, spec, pos):
     require(
-        type(spec) is dict and {"name", "parameters"} <= set(spec) <= {"name", "parameters", "profile"},
-        "候选只允许名称、方法编号与参数。",
+        type(spec) is dict
+        and {"name", "parameters"} <= set(spec) <= {"name", "parameters", "profile", "pretreatment"},
+        "候选支持名称、方法编号、实验参数和预处理说明。",
     )
     name = string(spec["name"], "候选名称", 90)
     require(type(spec["parameters"]) is dict, "候选参数必须是对象。")
@@ -241,7 +267,10 @@ def normalize_candidate(c, spec, pos):
     patch["profile"] = target
     trial = checked(c | patch)
     identity = (target, *(trial[k] for k in sorted(allowed)))
-    return dict(name=name, parameters=patch), identity
+    normalized = dict(name=name, parameters=patch)
+    if "pretreatment" in spec:
+        normalized["pretreatment"] = string(spec["pretreatment"], "候选预处理", 600)
+    return normalized, identity
 
 
 def candidate_list(c, proposals, minimum=2, notices=None):
@@ -296,9 +325,20 @@ def prompt(state):
         "round": state["round"],
         "canRevise": state["round"] == 1,
     }
-    schema = {"name": "名称", "parameters": {}}
+    schema = {"name": "简短名称", "parameters": {}}
+    if state.get("autonomous"):
+        schema["pretreatment"] = "与本候选相符的分样和处理方法，避免变更目标形态"
+        payload["instruction"] += (
+            " 你全程负责方案设计，用户只做最终审核。按给出的模拟输入主动选择可行条件并明确假设。不把假设当成实测。"
+        )
+        payload["simulation"] = (
+            "实际计算仅含分样、转移损失、过程空白、标定、处理前加标、虚拟仪器和统计。前处理中的化学变化仅列为待验证条件。独立参考样另备，不消耗原样。"
+        )
+        if stage != "propose":
+            payload["workflow"] = state["proposal"].get("workflow", {})
+            payload["estimatedInput"] = {k: c[k] for k in PROFILES[c["profile"]]["inputs"]}
     payload["candidateFormat"] = (
-        "parameters 是 JSON 对象，填写一种或多种适用参数，数值为不带单位的数字。profile 可省略，默认与顶层相同。其余参数使用默认值。不得在同一候选中混用不同方法的参数。"
+        "parameters 是 JSON 对象，填写一种或多种适用参数，数值为不带单位的数字。profile 可省略，默认与顶层相同。其余参数使用默认值。不得在同一候选中混用不同方法的参数。光度条件只改动光程、稀释、波长，滴定条件使用分样量、滴定剂浓度和控制参数。"
     )
     wanted = state["intent"].get("profile") or (c["profile"] if stage != "propose" else "")
     allowed = [key for key in PROFILES if not wanted or same_targets(wanted, key)]
@@ -329,6 +369,13 @@ def prompt(state):
                 "reason": "依据与假设",
             },
         )
+        if state.get("autonomous"):
+            payload["schema"].update(
+                workflow=DESCRIPTIONS, evaluationRepeats="方法评价模拟平行数 3–20 的整数"
+            )
+            payload["instruction"] += (
+                " workflow 各项写简短可审核的中文步骤。只用给定证据编号。光程范围1–20 mm。每份光度试液终体积 1 mL，原样用量=1/稀释倍数。滴定需净耗 0.5–15.8 mL。按预计用量选择稀释和分样量。"
+            )
     else:
         payload.update(
             profile=c["profile"],
@@ -342,6 +389,11 @@ def prompt(state):
         else:
             payload["selected"] = state["selection"]
             payload["checks"] = state["checks"]
+            if state.get("autonomous"):
+                payload["samplePath"] = state["trial"]["design"].get("samplePath")
+                payload["instruction"] += (
+                    " 结合独立方法评价、处理空白和回收、偏差及RSD判断可用范围。把剩余风险写到review。未通过须修订或暂停。"
+                )
             payload["pilotMode"] = state.get("pilotMode", "未开展")
             payload["schema"] = {
                 "decision": "submit",

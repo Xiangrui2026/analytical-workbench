@@ -221,6 +221,8 @@ void Workspace::selectProject(QString key) {
     errorText.clear();
     updateSelector();
     showBrief = false;
+    expandedReview = false;
+    pauseAtPilot = false;
     render(p.contains("designerWork") ? 0 : qMin(p.value("step").toInt(), reached(p)));
 }
 void Workspace::newProject(QString title) {
@@ -320,6 +322,8 @@ void Workspace::render(int step) {
                             : "实验室   /   工具";
     if (page < 8 && p.contains("basis"))
         section = "例行测定   /   方案 " + planId(p).left(12) + "   ·   已复用";
+    if (page == 5 && p.value("designer").toObject().value("autonomous").toBool() && !p.contains("approval"))
+        section = "自动设计   /   等待审核";
     introL->addWidget(label(section, "kicker", false));
     introL->addWidget(label(pilot ? (visible == 2   ? "候选方案与仿真结果"
                                      : visible == 3 ? "人工预实验 · 配液记录"

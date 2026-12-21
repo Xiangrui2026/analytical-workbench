@@ -44,3 +44,5 @@ T27	DeepSeek · Models and pricing	复核模型名与别名	https://api-docs.dee
 T28	PHREEQC v3.9.0	核对 G02 配套技术手册版本	https://github.com/phreeqc-dev/phreeqc3/releases/tag/v3.9.0
 T29	Qt · QNetworkRequest	超时和显式跳转策略	https://doc.qt.io/qt-6/qnetworkrequest.html
 T30	pypdf	本地文本提取依赖和版本	https://pypi.org/project/pypdf/
+T31	DeepSeek · JSON Output	限定结构化响应，保留解析校验和纠错	https://api-docs.deepseek.com/guides/json_mode
+T32	DeepSeek · Thinking Mode	合成样本联调使用非思考模式以减少等待	https://api-docs.deepseek.com/guides/thinking_mode
