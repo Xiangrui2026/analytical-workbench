@@ -19,6 +19,9 @@ void logEvent(Obj& project,const QString& text);
 Obj freshProject();
 int reached(const Obj& record);
 QString methodHash(const Obj& record);
+QString planId(const Obj& record);
+QString provenance(const Obj& record);
+Obj fixedConditions(Obj config);
 
 class Store {
 public:
@@ -34,6 +37,14 @@ public:
     QVector<Obj> versions(QString id) const;
     Obj archived(QString id) const;
 
+    void approve(Obj& p);
+    QVector<Obj> plans() const;
+    Obj plan(QString key,bool requireActive=true) const;
+    QVector<Obj> planBatches(QString key) const;
+    void startRoutine(Obj& p);
+    void checkRoutine(const Obj& p) const;
+    void finish(Obj& p);
+    void retire(QString key, QString reason);
     QVector<Obj> methods(QString terms={}) const;
     void addMethod(const Obj& row);
     QVector<Obj> papers(QString terms={}) const;

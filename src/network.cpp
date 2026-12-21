@@ -101,7 +101,7 @@ void Workspace::lookup(QString local){
 void Workspace::linkPaper(Obj paper){
     auto id=paper.value("id").toString();
     if(id.isEmpty())id=db.addPaper(paper);
-    if(p.contains("approval")){tip("已保存在本地文献库，已批准的批次不会追加引用。");return;}
+    if(p.contains("approval")||p.contains("basis")){tip("已保存在本地文献库，已批准的批次不会追加引用。");return;}
     auto ids=p.value("sources").toArray();
     if(!ids.contains(id)){ids.append(id);remember("sources",ids,"加入研究来源 "+id);}
     message="已关联到当前项目   ·   "+id;render(10);
@@ -213,7 +213,7 @@ void Workspace::aiPage(){
         auto result=memo(currentAI,255);result->setObjectName("aiResult");result->setReadOnly(true);out->addWidget(result);
         out->addWidget(row({nullptr,button("作为评议存入项目",[this]{
             if(currentAI.isEmpty()){tip("预览或模型已改变，请重新发送。",true);return;}
-            if(p.contains("approval")){tip("已确认批次不能追加评议，请另开修订。",true);return;}
+            if(p.contains("approval")||p.contains("basis")){tip("已确认批次不能追加评议，请另开修订。",true);return;}
             remember("aiReview",Obj{{"answer",currentAI},{"provider",provider},{"model",model},{"at",stamp()},
                                     {"prompt",aiDraft},{"status","human-selected note"}},"保存模型评议");
             tip("已记录评议，操作参数未改变。");

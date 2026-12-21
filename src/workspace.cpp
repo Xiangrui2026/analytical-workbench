@@ -14,17 +14,17 @@
 using namespace ui;
 namespace {
 const QStringList pages={"研究任务","分析策略","虚拟仿真","配液准备","预实验与验证","SOP 与审批","重复测定","结果与报告",
-                          "方法库","试剂库存","文献与来源","模型接入","对照研究","版本与记录"};
+                          "方法库","试剂库存","文献与来源","模型接入","对照研究","版本与记录","方案复用"};
 const QStringList headings={"定义分析任务","分析策略与约束","虚拟仪器与仿真","配液与标定","预实验与独立验证",
-    "实验 SOP 与最终方案","批次执行","分析结果与报告","分析方法库","实验室试剂库存","文献与证据","语言模型接入","流程对照研究","版本与操作记录"};
+    "实验 SOP 与最终方案","批次执行","分析结果与报告","分析方法库","实验室试剂库存","文献与证据","语言模型接入","流程对照研究","版本与操作记录","复用已批准的方案"};
 const QStringList hints={"从样品和研究目标开始，选择一个可执行的模拟体系。","核查定性、分档、定量和复核路径，以及每条路径的适用条件。",
     "调整测量条件，比较仪器模拟读数与理论目标。","按工作液清单核对批次，记录操作值和实际使用浓度。",
     "预实验用于发现问题，验证使用三个独立配制的模拟参考水平。","复核数据和操作条件，确认此次虚拟测定的范围。",
     "按已确认的版本逐次执行。每个完成的重复单独保存。","从批次汇总回到每次原始读数、质控和来源。",
     "查看原理、基质与适用范围。只有配有仿真模型的条目可直接执行。","真实药品与演示物料分别管理，模拟只使用演示物料。",
     "从本地证据及联网题录中选择项目所需的来源。","可选的研究建议。只有点击发送后，预览区的内容才会传给所选服务。",
-    "比较固定检查与按信息收益选择补充实验的表现。","按版本回查方案、原始读数、修订和审批。"};
-const QStringList glyphs={"book","stock","search","ai","chart","clock"};
+    "比较固定检查与按信息收益选择补充实验的表现。","按版本回查方案、原始读数、修订和审批。","选择已验证的模拟方案，核对新样品。每批独立备料、校准、质控和归档。"};
+const QStringList glyphs={"book","stock","search","ai","chart","clock","file"};
 }
 Workspace::Workspace(const QString& folder):db(folder),lab(this),web(this){
     setWindowTitle("ChemPilot   ·   分析化学工作台");
@@ -58,7 +58,8 @@ void Workspace::frame(){
         auto btn=button((i<8?"  ":"   ")+pages[i],[this,i]{go(i);},i<8?"nav":"tool");
         btn->setProperty("page",i);btn->setIconSize(i<8?QSize(27,27):QSize(19,19));
         if(i>=8)btn->setIcon(glyph(glyphs[i-8],"#a2c3d7"));
-        list->addWidget(btn);nav<<btn;
+        if(i==14)list->insertWidget(list->indexOf(nav[8]),btn);else list->addWidget(btn);
+        nav<<btn;
     }
     list->addStretch();menuScroll->setWidget(menu);menu->setAutoFillBackground(false);rail->addWidget(menuScroll,1);
     rail->addWidget(label("   本地工作区     /     研究版","sideNote"));
@@ -68,14 +69,20 @@ void Workspace::frame(){
     upper->addWidget(label("项目","muted",false));selector=select({});selector->setMaximumWidth(360);
     selector->setMinimumWidth(166);upper->addWidget(selector,1);
     connect(selector,&QComboBox::activated,this,[this](int i){guard([this,i]{selectProject(selector->itemData(i).toString());});});
-    upper->addWidget(button("新建",[this]{newProject();},"ghost","plus"));upper->addStretch();
+    upper->addWidget(button("新建",[this]{newProject();},"ghost","plus"));
+    upper->addWidget(button("复用方案",[this]{nextBatch();},"secondary","file"));upper->addStretch();
     status=label("","muted",false);upper->addWidget(status);upper->addWidget(badge("虚拟实验  ·  SIM","neutral"));
     content->addWidget(header);
     scroll=new QScrollArea;scroll->setObjectName("bodyScroll");scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);content->addWidget(scroll,1);
     auto lower=new QFrame;footer=lower;lower->setObjectName("footer");auto buttons=new QHBoxLayout(lower);
     buttons->setContentsMargins(26,13,26,13);buttons->setSpacing(12);
-    backButton=button("上一步",[this]{page>=8?go(p.value("step").toInt()):go(page-1);});
+    backButton=button("上一步",[this]{
+        if(page>=8)go(p.value("step").toInt());
+        else if(p.contains("basis")&&page==3)nextBatch();
+        else if(p.contains("basis")&&page==6)go(3);
+        else go(page-1);
+    });
     feedback=label("","muted");feedback->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     buttons->addWidget(backButton);buttons->addWidget(feedback,1);
     stopButton=button("停止",[this]{stop();},"danger");stopButton->hide();buttons->addWidget(stopButton);
@@ -118,6 +125,7 @@ void Workspace::tip(QString s,bool error){
 }
 void Workspace::go(int step){
     if(running||lab.busy()||activeReply||step<0)return;
+    if(p.contains("basis")&&step<8&&step!=3&&step!=6&&step!=7){tip("例行批次沿用已批准的方案。需要修改时请在方案库新建设计。");return;}
     if(step<8&&p.contains("draft")&&step>p.value("draftAt").toInt()){tip("请先应用或撤销当前草稿。",true);return;}
     if(step<8&&step>reached(p)){tip("请先完成前面的步骤。",true);return;}
     flush();render(step);
@@ -131,34 +139,39 @@ void Workspace::render(int step){
     for(int i=0;i<nav.size();++i){
         auto btn=nav[i];btn->setObjectName((i<8?QString("nav"):QString("tool"))+(page==i?"On":""));
         if(i<8)btn->setIcon(number(i+1,page==i,i<latest||(i==7&&p.contains("summary"))));
-        btn->setEnabled(i>=8||i<=latest);
+        const bool reused=p.contains("basis")&&i<8&&i!=3&&i!=6&&i!=7;
+        btn->setEnabled(!reused&&(i>=8||i<=latest));
+        btn->setToolTip(reused?"此步骤沿用已批准的方案，详情见方案复用。":QString{});
         btn->style()->unpolish(btn);btn->style()->polish(btn);
     }
     if(auto old=scroll->takeWidget()){old->hide();old->deleteLater();}
     sheet=new QWidget;sheet->setObjectName("sheet");body=column(sheet,0,16);body->setContentsMargins(28,23,28,28);
     entryTable=nullptr;progress=nullptr;
     auto intro=new QWidget;auto introL=column(intro,0,5);
-    introL->addWidget(label(page<8?QString("工作流   /   %1  —  08").arg(page+1,2,10,QChar('0')):"实验室   /   工具","kicker",false));
+    auto section=page<8?QString("工作流   /   %1  —  08").arg(page+1,2,10,QChar('0')):"实验室   /   工具";
+    if(page<8&&p.contains("basis"))section="例行测定   /   方案 "+planId(p).left(12)+"   ·   已复用";
+    introL->addWidget(label(section,"kicker",false));
     introL->addWidget(label(headings[page],"title",false));introL->addWidget(label(hints[page],"muted"));body->addWidget(intro);
     if(p.contains("draft")&&page<8&&p.contains("design")){
         auto note=card(body,{},{},"warning");
         note->addWidget(row({label("待应用的修改会生成新版本，原始记录可在版本页追溯。","warnText"),
                              button("撤销修改",[this]{discard();},"ghost")}));
     }
-    backButton->setText(page>=8?"返回流程":"上一步");backButton->setVisible(page!=0);
+    backButton->setText(page>=8?"返回流程":p.contains("basis")&&page==3?"返回方案库":"上一步");backButton->setVisible(page!=0);
     stopButton->setVisible(running);status->setText(QString("v%1   ·   ").arg(p.value("version").toInt())+(p.contains("draft")?"草稿已存":"本地已存"));
     tip(page<8?"数据仅用于方法研究与仿真":"数据保存在此设备");action("",[]{});
     using Method=void(Workspace::*)();
     static const Method build[]={&Workspace::taskPage,&Workspace::designPage,&Workspace::simulationPage,
         &Workspace::preparationPage,&Workspace::experimentPage,&Workspace::reviewPage,&Workspace::batchPage,
         &Workspace::reportPage,&Workspace::libraryPage,&Workspace::stockPage,&Workspace::sourcePage,
-        &Workspace::aiPage,&Workspace::studyPage,&Workspace::historyPage};
+        &Workspace::aiPage,&Workspace::studyPage,&Workspace::historyPage,&Workspace::plansPage};
     (this->*build[page])();body->addStretch();
     scroll->setWidget(sheet);scroll->verticalScrollBar()->setValue(0);
     if(!message.isEmpty()){tip(message);message.clear();}
 }
 void Workspace::draft(QString key,QJsonValue value){
-    auto c=cfg();if(c[key]==value)return;c[key]=value;
+    if(p.contains("basis")){tip("例行批次的条件已锁定，请在方案库派生新设计。",true);return;}
+    auto c=cfg();if(c.value(key)==value)return;c[key]=value;
     if(c==p.value("config").toObject()){p.remove("draft");p.remove("draftAt");}
     else{
         p["draft"]=c;p["draftAt"]=std::min(p.value("draftAt").toInt(7),page<8?page:0);
@@ -171,6 +184,7 @@ void Workspace::draft(QString key,QJsonValue value){
 }
 void Workspace::discard(){p.remove("draft");p.remove("draftAt");save();render();}
 void Workspace::revise(QString why,int keep){
+    if(p.contains("basis"))throw std::runtime_error("例行批次不允许更改原方案。");
     flush();Obj next=p;
     next["config"]=cfg();next.remove("draft");next.remove("draftAt");
     if(p.contains("design"))next["version"]=p.value("version").toInt()+1;
@@ -194,7 +208,8 @@ void Workspace::busy(bool value){
     }else if(value)nextButton->setEnabled(false);
 }
 void Workspace::request(QString cmd,Obj extra,std::function<void(Obj)> done){
-    flush();extra["command"]=cmd;extra["config"]=cfg();
+    flush();extra["command"]=cmd;
+    if(cmd!="batch_check")extra["config"]=cfg();
     if(p.contains("prep")&&cmd!="design"&&cmd!="forecast")extra["prep"]=p.value("prep");
     bool wasEnabled=nextButton->isEnabled();busy(true);
     if(!running)tip(cmd=="benchmark"?"正在运行配对对照，可能需要数十秒…":"正在处理本地任务…");

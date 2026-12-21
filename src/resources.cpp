@@ -43,6 +43,7 @@ void Workspace::libraryPage(){
     auto start=button("应用至任务",[this,current]{
         auto method=current();auto id=method.value("profile").toString();
         if(id=="photo"){openPhoto();return;}
+        if(p.contains("basis")){tip("请先新建项目，例行批次保留原方法。",true);return;}
         if(p.contains("design")&&!confirm(this,"使用方法模板","更换任务模板后重新设计，旧版本将保留。","应用"))return;
         if(p.contains("design"))revise("选用方法 "+asText(method.value("id")));
         p["methodNote"]=asText(method.value("id"))+" "+asText(method.value("title"));
@@ -54,7 +55,7 @@ void Workspace::libraryPage(){
     },"primary","arrow");
     auto include=button("附为研究线索",[this,current]{
         auto m=current();if(m.isEmpty())return;
-        if(p.contains("approval")){tip("当前方案已批准，可在新版本补充来源。",true);return;}
+        if(p.contains("approval")||p.contains("basis")){tip("当前方案已批准，可在新版本补充来源。",true);return;}
         p["methodNote"]=asText(m.value("id"))+" "+asText(m.value("title"));
         auto sources=p.value("sources").toArray();
         for(auto str:m.value("refs").toString().split(' ',Qt::SkipEmptyParts))
@@ -216,7 +217,7 @@ void Workspace::openPhoto(){
     tool->setWindowTitle("ChemPilot   /   图像快检与理想模型");tool->show();
 }
 void Workspace::transferPhoto(Obj state,const QImage& img){
-    if(p.contains("approval")){alert(this,"当前方案已确认，请在新修订中加入图像，或把快检结果单独导出。");return;}
+    if(p.contains("approval")||p.contains("basis")){alert(this,"当前方案已确认，请在新修订中加入图像，或把快检结果单独导出。");return;}
     QByteArray png;QBuffer buf(&png);buf.open(QIODevice::WriteOnly);
     if(!img.save(&buf,"PNG"))throw std::runtime_error("无法保存图像。");
     QString digest=QCryptographicHash::hash(png,QCryptographicHash::Sha256).toHex();

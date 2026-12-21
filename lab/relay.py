@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from protocol import checked, plan
+from protocol import checked, plan, batch_check
 from instruments import prepare
 from measurement import campaign, run, summarize
 from review import diagnose, graph, impact
@@ -17,15 +17,19 @@ def dispatch(req):
     if command=="interpret":
         return interpret(req["text"])
     c=checked(req.get("config",{}))
+    if command=="batch_check":
+        return batch_check(c)
+    if c.get("routine") and command not in ("prepare","batch","summarize"):
+        raise ValueError("例行批次只做备料、测定和数据处理。")
     if command=="design":
         edges=graph(c)
         return plan(c)|dict(edges=edges,impact={k:impact(edges,k) for k,_ in edges})
     if command=="prepare":
-        if not plan(c)["ok"]:
+        if not (batch_check(c) if c.get("routine") else plan(c))["ok"]:
             raise ValueError("设计检查尚未通过。")
         if c["prepMode"]=="manual" and not req.get("manual"):
             raise ValueError("缺少人工配液记录。")
-        return prepare(c,"pre",req.get("manual") if c["prepMode"]=="manual" else None)
+        return prepare(c,"batch" if c.get("routine") else "pre",req.get("manual") if c["prepMode"]=="manual" else None)
     if command in ("forecast","pre","verify"):
         result=campaign(c,command,req.get("prep"),req.get("manual"))
         if command!="forecast" and not result["summary"]["ok"]:

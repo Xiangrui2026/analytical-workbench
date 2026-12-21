@@ -1,4 +1,5 @@
 #include "report.h"
+#include "domain/routine.h"
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -15,7 +16,6 @@
 namespace report {
 namespace {
 const QColor ink("#122f48"),sub("#486178"),green("#07756a"),light("#eaf3f5"),amber("#a04e21");
-const QString origin="模拟研究记录  /  SIMULATED";
 void require(bool ok,QString what){if(!ok)throw std::runtime_error(what.toStdString());}
 void put(QString path,const QByteArray& raw){
     QSaveFile out(path);require(out.open(QIODevice::WriteOnly)&&out.write(raw)==raw.size()&&out.commit(),"无法保存 "+path);
@@ -42,13 +42,14 @@ class Paper{
     QPdfWriter writer;
     QPainter painter;
     int page=0,x=80,y=0,w=0,h=0;
-    QString shortId;
+    QString shortId,origin;
     void font(int size,bool bold=false){
         auto f=qApp->font();f.setPixelSize(size);f.setWeight(bold?QFont::DemiBold:QFont::Normal);painter.setFont(f);
     }
     void line(int yPos){painter.setPen(QPen(QColor("#ccdde7"),1));painter.drawLine(x,yPos,x+w,yPos);}
 public:
     Paper(QIODevice* target,const Obj& p,QString title):writer(target),shortId(p.value("id").toString().left(8)){
+        origin=provenance(p)=="SIMULATED"?"模拟研究记录  /  SIMULATED":"含人工录入  /  MIXED · UNVERIFIED";
         writer.setPageSize(QPageSize(QPageSize::A4));writer.setResolution(144);
         writer.setPageMargins(QMarginsF(0,0,0,0));writer.setCreator("ChemPilot · Analytical Workbench");writer.setTitle(title);
         require(painter.begin(&writer),"无法开始 PDF 排版。");painter.setRenderHint(QPainter::Antialiasing);
@@ -169,7 +170,8 @@ void describe(Paper& out,const Obj& p){
     out.para("样品 "+asText(c.value("sample"))+"      版本 v"+asText(p.value("version"))+"      操作人 "+asText(c.value("operator"))+"      基质 "+asText(c.value("matrix")),20,sub);
     out.para("配液 "+QString(c.value("prepMode")=="manual"?"人工录入":"自动模拟")+"    滴定 "+(p.value("design").toObject()["manual"].toArray().isEmpty()?"不适用":c.value("titMode")=="manual"?"人工录入":"自动模拟")+
              "    误差档 "+asText(c.value("scenario"))+"    随机种子 "+asText(c.value("seed")),19,sub);
-    out.para("最终方案 SHA-256    "+methodHash(p),17,sub);
+    out.para(p.contains("basis")?"本批执行 SHA-256    "+methodHash(p):"最终方案 SHA-256    "+methodHash(p),17,sub);
+    if(p.contains("basis"))out.para("复用方案 SHA-256    "+planId(p),17,sub);
     if(p.contains("approval"))out.para("模拟授权    "+asText(p.value("approval").toObject()["at"])+"    "+
            asText(p.value("approval").toObject()["operator"]),18,sub);
     else out.para("未批准的 SOP 草案",20,amber,true);
@@ -211,6 +213,16 @@ void results(Paper& out,const Obj& p){
         Obj photo=p.value("photo").toObject();out.para("图像快检 · "+asText(photo.value("source"))+"    "+asText(photo.value("result"))+
                     "。单独记录，未并入模拟均值。",18,sub);
     }
+    if(p.contains("basis")){
+        auto b=p.value("basis").toObject(), d=p.value("design").toObject();
+        out.heading("03    已批准方法与本批核查");
+        out.para(asText(b.value("name"))+"    v"+asText(b.value("version"))+"    "+asText(b.value("approvedBy"))+
+                 "    "+asText(b.value("approvedAt")),18,sub);
+        out.para("原方案保留方法开发与独立验证记录，本批单独配液、校准与质控。与同样重复数的完整开发流程相比，省去 3 组预实验和 3 组验证，预计少用 "+num(d.value("avoidedSampleMl"))+" mL 原样。",19,sub);
+        for(auto item:d.value("constraints").toArray()){
+            auto r=item.toObject();out.para(asText(r.value("name"))+"    "+asText(r.value("detail")),18,sub);
+        }
+    }else{
     out.heading("03    预实验与验证");
     summaryTable(out,p.value("pre").toObject()["summary"].toObject());
     QList<QStringList> validation;
@@ -221,6 +233,7 @@ void results(Paper& out,const Obj& p){
         }
     }
     out.table({"水平","目标","指派值","反算值","单位","偏差 %"},validation,{8,20,17,17,20,18});
+    }
     out.heading("04    首次测定的仪器记录");
     auto raw=runs.first().toObject()["raw"].toObject();
     for(auto k:raw.keys()){
@@ -240,7 +253,7 @@ void results(Paper& out,const Obj& p){
 }
 QStringList steps(const Obj& p){
     auto c=p.value("config").toObject();
-    auto list=textList(p.value("design").toObject()["sop"].toArray());
+    auto list=routine::procedure(p);
     list.prepend("登记样品 "+asText(c.value("sample"))+"，核对基质与处理前提。"+asText(c.value("matrix")));
     if(!p.value("design").toObject()["manual"].toArray().isEmpty())
         list.append("滴定策略 "+asText(c.value("controller"))+"，最大步长 "+num(c.value("step"))+" mL，等待 "+num(c.value("mixSec"))+" s。每个循环上限 20 mL。");
@@ -265,7 +278,7 @@ QString exportBundle(const Store& db,const Obj& p,QString dir){
     QString agg=csvLine({"origin","metric","mean","unit","n","sd","rsd_pct","u_scenario","response","band","threshold","batch_ok"});
     auto summary=p.value("summary").toObject();
     for(auto v:summary.value("stats").toArray()){
-        auto r=v.toObject();agg+=csvLine(QStringList{"SIMULATED"}+fieldList(r,{"id","mean","unit","n","sd","rsd","u","qual","band","decision"})+QStringList{asText(summary.value("ok"))});
+        auto r=v.toObject();agg+=csvLine(QStringList{provenance(p)}+fieldList(r,{"id","mean","unit","n","sd","rsd","u","qual","band","decision"})+QStringList{asText(summary.value("ok"))});
     }
     for(auto stage:{"forecast","pre","verify","batch"}){
         auto runs=QString(stage)=="batch"?p.value("runs").toArray():p[stage].toObject()["runs"].toArray();

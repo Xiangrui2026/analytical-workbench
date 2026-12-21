@@ -75,6 +75,7 @@ void Workspace::batch(){
     if(running||lab.busy())return;
     if(p.contains("draft")||reached(p)!=6||p.value("approval").toObject()["hash"].toString()!=methodHash(p))
         throw std::runtime_error("审批记录与当前方案不一致，请重新确认。");
+    db.checkRoutine(p);
     if(!p.contains("batchId"))remember("batchId",uid(),"建立正式模拟批次");
     auto existing=p.value("runs").toArray();
     if(existing.size()>=cfg()["n"].toInt()||(!existing.isEmpty()&&!existing.last().toObject()["ok"].toBool())){
@@ -116,9 +117,11 @@ void Workspace::queueOne(){
 void Workspace::finishBatch(){
     running=false;paused=false;busy(false);
     request("summarize",{{"runs",p.value("runs")}},[this](Obj out){
-        if(out.contains("diagnosis"))p["diagnosis"]=out.value("diagnosis");
-        p["frozenAt"]=stamp();
-        remember("summary",out.value("summary"),out.value("summary").toObject()["ok"].toBool()?"数据处理完成":"质控异常，冻结当前批次");
+        auto next=p;
+        if(out.contains("diagnosis"))next["diagnosis"]=out.value("diagnosis");
+        next["frozenAt"]=stamp();next["summary"]=out.value("summary");
+        logEvent(next,out.value("summary").toObject()["ok"].toBool()?"数据处理完成":"质控异常，冻结当前批次");
+        db.finish(next);p=next;
         finishReport();
     });
 }
@@ -136,10 +139,6 @@ void Workspace::saveAs(){
     lastExport=report::exportBundle(db,p,path);
     if(!QFileInfo::exists(p.value("file").toString()))remember("file",lastExport,"重新导出报告");
     message="已保存到 "+path;render(7);
-}
-void Workspace::nextBatch(){
-    if(!testing&&!confirm(this,"建立下一批","保留本批结果与报告。新版本使用不同随机流，重新备料、验证并确认后执行。","建立新批"))return;
-    draft("seed",cfg()["seed"].toInt()%1999999999+1);makeDesign(2);
 }
 void Workspace::reportPage(){
     auto s=p.value("summary").toObject();auto runs=p.value("runs").toArray();
@@ -173,5 +172,5 @@ void Workspace::reportPage(){
     connect(chosen,&QComboBox::activated,chosen,[this](int i){selectedRun=i;int y=scroll->verticalScrollBar()->value();render(7);
         QTimer::singleShot(0,this,[this,y]{scroll->verticalScrollBar()->setValue(y);});});
     tip("已保存原始曲线、判据、仪器配置、审批和引用。");
-    action("建立下一批",[this]{nextBatch();},true,"plus");
+    action(ok?"复用方案测新样品":"复查停用方案",[this]{nextBatch();},true,"plus");
 }

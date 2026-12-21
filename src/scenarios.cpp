@@ -1,4 +1,5 @@
 #include "workspace.h"
+#include "domain/routine.h"
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
@@ -76,7 +77,46 @@ bool Workspace::workflowTest(const QString& output,bool capture){
             render(7);
         }
         qInfo()<<"BATCH OK"<<p.value("file").toString();
+        const auto original=p;
+        require(db.plans().size()==1 && db.plan(bound).value("approval")==p.value("approval"), "approved method snapshot");
+        advance(14);shot("09-reuse");
+        auto scope=sheet->findChild<QCheckBox*>("scopeCheck");
+        require(scope&&!nextButton->isEnabled(),"scope confirmation gate");
+        auto sample=sheet->findChild<QLineEdit*>("newSample");sample->setText("EXAMPLE-002");
+        sheet->findChild<QDoubleSpinBox*>("input_fe")->setValue(24);
+        sheet->findChild<QDoubleSpinBox*>("repeats")->setValue(3);
+        scope->click();
+        advance(3);shot("10-reuse-prep");
+        require(p.contains("basis")&&!p.contains("forecast")&&!p.contains("pre")&&!p.contains("verify")&&
+                !p.contains("runs")&&!p.contains("prep")&&!p.contains("photo")&&planId(p)==bound,"no stale samples");
+        require(p.value("design").toObject()["volume"].toDouble()==312,"routine material computation");
+        const auto firstUse=p.value("id").toString();
+        require(db.movements(true).size()==before,"no debit before preparation");
+        {
+            Store reopened(db.path);
+            require(reopened.planBatches(bound).size()==1,"persistent plan/lot link");
+            auto changed=reopened.project(firstUse);auto x=changed.value("config").toObject();
+            x["wlFe"]=481;changed["config"]=x;
+            bool refused=false;
+            try{reopened.checkRoutine(changed);}catch(...){refused=true;}
+            require(refused,"condition tampering");
+        }
+        advance(6);advance(7);shot("11-reuse-report");
+        require(p.value("summary").toObject()["ok"].toBool() && p.value("runs").toArray().size()==3,"routine repeat count");
+        require(p.value("batchId")!=original.value("batchId") && p.value("file")!=original.value("file") &&
+                p.value("prep").toObject()["ticket"]!=original.value("prep").toObject()["ticket"], "batch separation");
+        auto firstSeed=cfg().value("seed");
+        advance(14);
+        sheet->findChild<QLineEdit*>("newSample")->setText("EXAMPLE-003");
+        sheet->findChild<QDoubleSpinBox*>("repeats")->setValue(2);
+        sheet->findChild<QCheckBox*>("scopeCheck")->click();sheet->findChild<QCheckBox*>("runNow")->click();
+        advance(7);
+        require(cfg().value("seed")!=firstSeed&&cfg().value("seed")!=original.value("config").toObject()["seed"],"independent seeds");
+        require(db.planBatches(bound).size()==2&&p.value("runs").toArray().size()==2,"multiple routine batches");
+        require(db.project(art)==original&&db.project(firstUse).value("runs").toArray().size()==3,"older records immutable");
+        qInfo()<<"REUSE OK";
         if(capture)return true;
+        selectProject(art);
         go(0);draft("profile","acid");draft("titMode","manual");draft("prepMode","manual");draft("n",2);
         advance(1);
         require(!p.contains("approval")&&!p.contains("runs")&&!db.versions(art).isEmpty(),"revision");
@@ -100,7 +140,14 @@ bool Workspace::workflowTest(const QString& output,bool capture){
         input({10.});advance(6);input({10.01});advance(7);
         auto mean=p.value("summary").toObject()["stats"].toArray().at(0).toObject()["mean"].toDouble();
         require(std::abs(mean-40.02)<1e-7,"manual calculation");
+        require(provenance(p)=="MIXED_UNVERIFIED"&&p.value("origin")=="MIXED_UNVERIFIED","manual provenance");
         qInfo()<<"MANUAL OK";
+        selectedPlan=bound;render(14);
+        sheet->findChild<QCheckBox*>("scopeCheck")->click();advance(3);
+        db.retire(bound,"test withdrawal");
+        bool refused=false;try{db.checkRoutine(p);}catch(...){refused=true;}
+        require(refused&&db.plan(bound,false).value("id")==art,"withdrawn plan after revision");
+        qInfo()<<"WITHDRAWAL OK";
         newProject("Failure case");draft("fault","stock");advance(1);advance(2);advance(2);advance(3);advance(3);advance(4);advance(4);
         require(reached(p)==4&&p.value("pre").toObject()["diagnosis"].toObject()["action"]=="stock","failed pilot lock");
         changeControl("stock");idle();require(page==2,"revision path");

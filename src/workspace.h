@@ -39,7 +39,7 @@ private:
     Arr results;
     bool inventoryDemo=false;
     int selectedRun=0;
-    QString lastExport;
+    QString lastExport, selectedPlan;
     Obj cfg() const;
     void frame();
     void selectProject(QString key);
@@ -68,6 +68,10 @@ private:
     void saveAs();
     void stop();
     void nextBatch();
+    void plansPage();
+    void newRoutine(const Obj& parent,Obj config,bool runNow);
+    void qualifyRoutine(bool runNow);
+    void derive(const Obj& parent);
     void openPhoto();
     void newProject(QString title={});
     void taskPage();

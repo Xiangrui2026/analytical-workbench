@@ -82,7 +82,7 @@ def kit(c):
         rows.append(dict(key=key, sku=sku, label=label, strength=strength,
                          target=target, transfer=transfer, final=final, unit=unit))
         return transfer
-    n = c["n"] + 6  # three pilot, three independently prepared reference challenges, batch n
+    n = c["n"] + (0 if c.get("routine") else 6)  # development adds three pilots and three independent challenges
     phases = 2 + int(c["spike"])
     for b in channels(c):
         if b in UV:
@@ -113,7 +113,46 @@ def kit(c):
     return rows, list(demand.values())
 
 
+def batch_check(c):
+    """Only check the current lot against a locked procedure. Never choose a route."""
+    if c.get("routine") is not True:
+        raise ValueError("缺少复用批次标记。")
+    checks = []
+    volume = 0.
+    def check(name, ok, detail):
+        checks.append(dict(name=name, ok=bool(ok), detail=detail))
+    for b in channels(c):
+        if b in UV:
+            top = UV[b][1]
+            value = c[b] / c["dilution"]
+            upper = top*(.85 if c["spike"] else 1)
+            check(LABEL[b]+" · 稀释后范围", .1*top <= value <= upper,
+                  f"预估 {value:g} mg/L，允许 {top*.1:g}–{upper:g} mg/L（已留加标余量）。")
+            volume += (1+c["spike"]) / c["dilution"]
+        else:
+            net = endpoint(c, b, truth(c, b))
+            upper = 15.8 if c["spike"] else 18.
+            check(LABEL[b]+" · 净耗", .5 <= net <= upper,
+                  f"预计 {net:.4f} mL，允许 0.5–{upper:g} mL。")
+            if b == "ca":
+                check("镁 · 差量", c["mg"] > .1, "当前差量情景要求镁浓度大于 0.1 mg/L。")
+            volume += c["aliquot"] * (1+c["spike"])
+    total = round(volume*c["n"], 6)
+    check("样量", total <= c["sampleMl"], f"本批需 {total:g} mL 原样，可用 {c['sampleMl']:g} mL。")
+    rows, demand = kit(c)
+    _, full = kit(c | {"routine": False})
+    by_sku = {x["sku"]: x["qty"] for x in full}
+    saved = [dict(sku=x["sku"], name=x["name"], unit=x["unit"],
+                  qty=round(by_sku[x["sku"]]-x["qty"],5)) for x in demand
+             if by_sku[x["sku"]] > x["qty"]]
+    return dict(ok=all(q["ok"] for q in checks), constraints=checks, volume=total, rows=rows,
+                required=demand, avoided=saved, avoidedSampleMl=round(volume*3, 6),
+                sequence=f"例行测定　沿用已批准方法。仅做本批 {c['n']} 次平行，逐次保留空白和独立核查。")
+
+
 def plan(c):
+    if c.get("routine"):
+        raise ValueError("例行批次不能重新设计。请建立新方案。")
     route, refs, notes, checks, work, manual = [], set("P02 P10 P24 P25 P27 P28 G03 G04 S01".split()), [], [], [], []
     rows, demand = kit(c)
     def check(test, passed, reason):
@@ -186,4 +225,4 @@ def plan(c):
              "核对工作液表、批号、有效期与器具。C₁V₁ = C₂V₂。分别移取、定容、混匀、贴签，并独立标定。空白按相同试剂配制，不加分析物。"] + work
     return dict(routes=route, refs=sorted(refs), constraints=checks, notes=notes, sop=steps, rows=rows,
                 required=demand, manual=manual, volume=volume, ok=all(t["ok"] for t in checks),
-                origin="SIMULATED", version="cp-protocol/2")
+                origin="SIMULATED", version="cp-protocol/3")

@@ -96,7 +96,10 @@ QIcon number(int n,bool active,bool done){
     p.setPen(QColor(active?"#123f44":done?"#7fe5d1":"#acc0d3"));
     if(done&&!active){p.setPen(QPen(QColor("#7fe5d1"),2.2,Qt::SolidLine,Qt::RoundCap));p.drawLine(10,16,14,20);p.drawLine(14,20,22,12);}
     else p.drawText(QRect(0,0,32,32),Qt::AlignCenter,QString::number(n));
-    return QIcon(buf);
+    p.end();
+    QIcon result(buf);
+    result.addPixmap(buf,QIcon::Disabled);
+    return result;
 }
 QLabel* label(QString value,QString type,bool wrap){
     auto w=new QLabel;w->setObjectName(type);w->setTextFormat(Qt::PlainText);w->setText(value);
@@ -132,7 +135,7 @@ QComboBox* select(QStringList items,int current){
     b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);b->setMinimumWidth(90);
     b->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);return b;
 }
-QLineEdit* line(QString value,QString hint){auto w=new QLineEdit(value);w->setPlaceholderText(hint);w->setClearButtonEnabled(true);return w;}
+QLineEdit* line(QString value,QString hint){auto w=new QLineEdit(value);w->setPlaceholderText(hint);return w;}
 QPlainTextEdit* memo(QString value,int h){auto w=new QPlainTextEdit;w->setPlainText(value);w->setFixedHeight(h);return w;}
 QDoubleSpinBox* numeric(double v,double low,double high,int decimals,QString unit){
     auto w=new ScrollSafe<QDoubleSpinBox>;

@@ -7,7 +7,7 @@
 using namespace ui;
 namespace {
 const QStringList profiles={"panel","iron","copper","metals","hardness","acid"};
-const QStringList names={"多组分水样 · 铁 / 铜 / 钙 / 镁","铁 · Fe(III) 显色","铜 · 双喹啉甲酸法",
+const QStringList names={"多组分 · Fe / Cu / Ca / Mg","铁 · Fe(III) 显色","铜 · 双喹啉甲酸法",
                          "铁与铜 · 分样光度法","硬度 · 钙与镁差量","强酸 · NaOH 滴定"};
 const QStringList primary={"Fe(III)","Fe(III)","可显色铜","Fe(III)","总硬度","强酸"};
 const QStringList volumes={"4 份独立分样","显色与图像对照","独立校准与加标","2 份显色分样","2 份滴定分样","电位与当量核查"};

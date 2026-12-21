@@ -91,9 +91,21 @@ Arr Workspace::manualRows(int count)const{
 void Workspace::preparationPage(){
     auto d=p.value("design").toObject(),prep=p.value("prep").toObject();
     bool tit=!d.value("manual").toArray().isEmpty();
-    auto l=card(body,"操作方式","人工和自动可以独立搭配。人工录入仍属未验证的研究记录。");
+    const bool routine=p.contains("basis");
+    if(routine){
+        auto info=card(body,"沿用已批准的模拟方案",asText(cfg()["sample"])+"    ·    "+asText(cfg()["matrix"]),"mint");
+        info->addWidget(row({label("沿用方法及验证依据，本批单独配液与核查。预计少用 "+showNumber(d.value("avoidedSampleMl"))+" mL 原样。"),
+            button("本批 SOP",[this]{dialogText(this,"本批 SOP",report::steps(p).join("\n\n"));},"secondary","file")}));
+        QStringList items;
+        for(auto v:d.value("avoided").toArray()){
+            auto r=v.toObject();items<<asText(r.value("name"))+" "+asText(r.value("qty"))+" "+asText(r.value("unit"));
+        }
+        info->addWidget(label("相对同样重复数的完整开发流程，预计减少的备料上限    "+items.join("  ·  "),"muted"));
+    }
+    auto l=card(body,"操作方式",routine?"按原方案执行。调整自动或手工模式需另建修订。":"人工和自动可以独立搭配。人工录入仍属未验证的研究记录。");
     auto a=choice("prepMode",{"自动配液 · 虚拟工作站","手工操作 · 逐项记录"},{"auto","manual"});
     auto b=choice("titMode",{"自动滴定 · 虚拟仪器","手工滴定 · 读数表"},{"auto","manual"});
+    a->setEnabled(!routine&&prep.isEmpty());b->setEnabled(!routine&&prep.isEmpty());
     if(!tit)b->hide();
     if(tit)l->addWidget(row({field("溶液配制",a),field("滴定方式",b)}));
     else{l->addWidget(field("溶液配制",a));delete b;}
@@ -120,10 +132,15 @@ void Workspace::preparationPage(){
         auto t=recipeTable(prep.value("rows").toArray(),true);t->setObjectName("prepResults");done->addWidget(t);
         done->addWidget(row({badge(asText(prep.value("source"))),nullptr,button("重新配液",[this]{
             if(!testing&&!confirm(this,"重新配液","保留上版记录和已备物料消耗。新配液需再次从演示库存备料。","新建修订"))return;
+            if(p.contains("basis")){
+                if(p.value("prep").toObject()["ok"].toBool()){nextBatch();return;}
+                auto old=p;auto next=p;next.remove("prep");next.remove("entries");logEvent(next,"重填未通过的本批配液记录");
+                db.archiveAndSave(old,next,"配液偏差超限");p=next;render(3);return;
+            }
             revise("重新配液",2);render(3);
         })}));
     }
-    auto request=card(body,prep.value("ok").toBool()?"本批物料追踪":"模拟库存预检","包含预实验、独立验证和计划批次的物料上限。相应的实际库存可在试剂库存页核对。");
+    auto request=card(body,prep.value("ok").toBool()?"本批物料追踪":"模拟库存预检",routine?"仅核算本批测定和质控用量。":"包含预实验、独立验证和计划批次的物料上限。相应的实际库存可在试剂库存页核对。");
     auto items=prep.value("ok").toBool()?prep.value("lots").toArray():db.requirements(d,true);
     auto t=table(prep.value("ok").toBool()?QStringList{"试剂","批号","数量","单位","到期日"}:QStringList{"试剂","所需","可用","单位","状态"},items.size(),6);
     bool enough=true;int i=0;
@@ -135,13 +152,16 @@ void Workspace::preparationPage(){
     t->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);request->addWidget(t);
     request->addWidget(row({nullptr,button("打开库存",[this]{inventoryDemo=true;go(9);},"ghost","stock")}));
     if(!enough)tip("有物料缺失或过期，请核对模拟库存。",true);
-    if(!prep.isEmpty())action("进入预实验",[this]{go(4);},prep.value("ok").toBool());
+    if(routine&&!prep.isEmpty())action("进入重复测定",[this]{qualifyRoutine(false);},prep.value("ok").toBool());
+    else if(!prep.isEmpty())action("进入预实验",[this]{go(4);},prep.value("ok").toBool());
     else action(cfg()["prepMode"]=="manual"?"核对配液记录":"执行自动配液",[this]{prepare();},enough,"play");
 }
 void Workspace::prepare(){
     Obj more;
     if(cfg()["prepMode"]=="manual")more["manual"]=manualRows(1).at(0);
-    request("prepare",more,[this](Obj d){db.applyPreparation(p,d);render(3);reveal("prepResults");});
+    request("prepare",more,[this](Obj d){db.applyPreparation(p,d);
+        if(p.contains("basis")&&d.value("ok").toBool()){qualifyRoutine(false);return;}
+        render(3);reveal("prepResults");});
 }
 void Workspace::experiment(QString stage){
     Obj more;
@@ -170,7 +190,9 @@ void Workspace::diagnostics(QVBoxLayout* l,const Obj& obj){
     }
     l->addWidget(label("已用 "+showNumber(obj.value("cost"))+" 点。候选措施依据模拟先验及鉴别实验，不能作为实际故障概率。","micro"));
     auto id=obj.value("action").toString();l->addWidget(label(obj.value("label").toString(),"field"));
-    if(!id.isEmpty()){
+    if(p.contains("basis")){
+        l->addWidget(row({button("基于原方案复查",[this]{derive(db.plan(planId(p),false));},"primary"),nullptr}));
+    }else if(!id.isEmpty()){
         l->addWidget(row({button("生成修订并复查方案",[this,id]{changeControl(id);},"primary"),nullptr}));
     }else l->addWidget(row({button("返回仿真检查条件",[this]{go(2);}),nullptr}));
 }
@@ -267,6 +289,6 @@ void Workspace::reviewPage(){
 }
 void Workspace::sign(){
     if(reached(p)!=5||p.contains("draft")){warn("上游数据已改变，请重新核对。");return;}
-    flush();remember("approval",Obj{{"hash",methodHash(p)},{"at",stamp()},{"operator",cfg()["operator"]},{"origin","SIMULATED"}},"批准模拟测定方案");
+    flush();db.approve(p);selectedPlan=planId(p);message="已存入方案库，可跨样品复用。";
     render(6);
 }
