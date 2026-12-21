@@ -1,7 +1,8 @@
 #pragma once
 #include "plots.h"
-#include <QMainWindow>
+
 #include <QJsonObject>
+#include <QMainWindow>
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -11,19 +12,21 @@ class QTableWidget;
 
 class Window : public QMainWindow {
 public:
-    explicit Window(std::function<void(QJsonObject,QImage)> attach={},double limit=25,double guard=3);
+    explicit Window(std::function<void(QJsonObject, QImage)> attach = {}, double limit = 25,
+                    double guard = 3);
     bool selfTest(const QString& folder);
     bool exportDemo(const QString& folder) const;
+
 private:
-    QComboBox *mode, *role;
+    QComboBox *mode, *role, *colorModel;
     QStackedWidget* pages;
     Photo* photo;
     Plot* plot;
     QTableWidget* table;
     QLabel *source, *result, *hint, *notice;
     QDoubleSpinBox *conc, *threshold, *margin;
-    std::array<QDoubleSpinBox*,3> weights;
-    std::array<QDoubleSpinBox*,4> acid, optics;
+    std::array<QDoubleSpinBox*, 3> weights;
+    std::array<QDoubleSpinBox*, 4> acid, optics;
     QString photoOrigin, photoDigest;
     QStringList records, parameters;
     void example();

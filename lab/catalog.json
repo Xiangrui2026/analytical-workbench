@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "analytes": {
+    "fe": {"label":"Fe(III)", "unit":"mg/L", "limits":[0,2000]},
+    "cu": {"label":"可显色铜", "unit":"mg/L", "limits":[0,200]},
+    "ca": {"label":"钙", "unit":"mg/L", "limits":[0,400]},
+    "mg": {"label":"镁（差量）", "unit":"mg/L", "limits":[0,200]},
+    "acid": {"label":"一元强酸", "unit":"mmol/L", "limits":[0.01,400]},
+    "total": {"label":"总硬度", "unit":"mg/L CaCO₃"}
+  },
+  "profiles": [
+    {
+      "id":"panel", "name":"多组分 · Fe/Cu/Ca/Mg", "channels":["fe","cu","total","ca"],
+      "inputs":["fe","cu","ca","mg"], "instruments":"UV-Vis  +  EDTA", "scope":"4 份独立分样",
+      "threshold":40, "guard":5, "task":"对水样中的 Fe(III)、铜、钙和镁进行定性、分档及定量测定，保留现场快检，并对可疑结果安排确认。"
+    },
+    {
+      "id":"iron", "name":"铁 · Fe(III) 显色", "channels":["fe"], "inputs":["fe"],
+      "instruments":"UV-Vis  +  RGB", "scope":"显色与图像对照", "threshold":40, "guard":5,
+      "task":"测定水样中的 Fe(III)，检查空白和加标回收，并保留手机比色及显色初筛。"
+    },
+    {
+      "id":"copper", "name":"铜 · 双喹啉甲酸法", "channels":["cu"], "inputs":["cu"],
+      "instruments":"UV-Vis  +  RGB", "scope":"独立校准与加标", "threshold":2, "guard":0.2,
+      "task":"测定水样中的可显色铜，核查量程及基质影响，给出现场分档与复核方案。"
+    },
+    {
+      "id":"metals", "name":"铁与铜 · 分样光度法", "channels":["fe","cu"], "inputs":["fe","cu"],
+      "instruments":"双路 UV-Vis", "scope":"2 份显色分样", "threshold":40, "guard":5,
+      "task":"将水样分为两路，分别测定 Fe(III) 和可显色铜。检查基质干扰，保留图像快检。"
+    },
+    {
+      "id":"hardness", "name":"硬度 · 钙与镁差量", "channels":["total","ca"], "inputs":["ca","mg"],
+      "instruments":"EDTA 滴定", "scope":"2 份滴定分样", "threshold":160, "guard":10,
+      "task":"测定水样总硬度与钙，以配对摩尔差量计算镁。保留色阶筛查，说明共存金属的影响。"
+    },
+    {
+      "id":"acid", "name":"强酸 · NaOH 滴定", "channels":["acid"], "inputs":["acid"],
+      "instruments":"电位滴定", "scope":"电位与当量核查", "threshold":40, "guard":5,
+      "task":"用 NaOH 滴定测定一元强酸当量，检查空白与回收率，记录酸性初筛的适用边界。"
+    }
+  ]
+}

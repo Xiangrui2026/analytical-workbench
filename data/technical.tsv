@@ -33,3 +33,13 @@ T17	Qt · Windows deployment	本机构建测试及运行库	https://doc.qt.io/qt
 T18	OpenAIRE Graph	补充文献位置查询尝试	https://graph.openaire.eu/docs/next/access/quickstart/
 T19	PMC · Cloud service	公开研究资料归档位置	https://pmc.ncbi.nlm.nih.gov/tools/cloud/
 T20	Semantic Scholar · Graph API	补充查询全文公开位置	https://api.semanticscholar.org/api-docs/graph
+T21	Python 3.14.7 · Windows embeddable package	运行库版本和官方 SHA-256	https://www.python.org/downloads/release/python-3147/
+T22	Python · Using Python on Windows	内嵌运行库与模块布局	https://docs.python.org/3.14/using/windows.html#the-embeddable-package
+T23	Ruff 0.17.8	Python 静态检查和格式化工具	https://pypi.org/project/ruff/0.17.8/
+T24	Qt · Licensing	记录运行库使用范围	https://doc.qt.io/qt-6/licensing.html
+T25	Qt · LGPL terms	本地二进制与许可文本检查	https://www.qt.io/licensing/open-source-lgpl-obligations
+T26	OpenAlex · API usage and authentication	可选检索凭据	https://developers.openalex.org/how-to-use-the-api/rate-limits-and-authentication
+T27	DeepSeek · Models and pricing	复核模型名与别名	https://api-docs.deepseek.com/quick_start/pricing
+T28	PHREEQC v3.9.0	核对 G02 配套技术手册版本	https://github.com/phreeqc-dev/phreeqc3/releases/tag/v3.9.0
+T29	Qt · QNetworkRequest	超时和显式跳转策略	https://doc.qt.io/qt-6/qnetworkrequest.html
+T30	pypdf	本地文本提取依赖和版本	https://pypi.org/project/pypdf/

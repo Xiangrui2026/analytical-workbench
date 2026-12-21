@@ -1,5 +1,6 @@
 #pragma once
 #include "chem.h"
+
 #include <QImage>
 #include <QWidget>
 #include <functional>
@@ -28,10 +29,11 @@ public:
     QImage image;
     std::vector<Region> regions;
     std::function<void(QRect)> selected;
+
 private:
     QRect frame;
     QPoint start, end;
-    bool drawing=false;
+    bool drawing = false;
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;

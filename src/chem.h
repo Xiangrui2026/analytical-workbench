@@ -3,10 +3,14 @@
 #include <vector>
 
 namespace chem {
-struct Point { double x, y; };
+struct Point {
+    double x, y;
+};
 struct Line {
     double m, b, r2, low, high;
-    double evaluate(double x) const { return m*x + b; }
+    double evaluate(double x) const {
+        return m * x + b;
+    }
     double inverse(double response) const;
 };
 Line fit(const std::vector<Point>& points);
