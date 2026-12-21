@@ -73,7 +73,7 @@ Arr Store::requirements(const Obj& plan, bool demo) const {
     }
     return result;
 }
-void Store::applyPreparation(Obj& p, Obj prep) {
+void Store::applyPreparation(Obj& p, Obj prep, const Obj& archive) {
     // Reserve exactly once, after all rows passed. Manual mode is a rehearsal
     // too. Real stock can only be changed by an explicit receipt/adjustment.
     if (p.contains("prep"))
@@ -82,6 +82,8 @@ void Store::applyPreparation(Obj& p, Obj prep) {
     if (prep.value("ok").toBool()) {
         Transaction tx(db);
         checkRoutine(p);
+        if (!archive.isEmpty())
+            snapshot(archive, "自动设计前的原方案与历史记录");
         QString ticket = uid();
         Arr lots;
         for (auto v : requirements(p.value("design").toObject(), true)) {

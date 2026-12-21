@@ -484,7 +484,25 @@ void Workspace::reviewPage() {
                             asText(c.value("operator")) + "    ·    版本 " + asText(p.value("version")) +
                             "    ·    正式重复 " + asText(c.value("n")) + " 次"));
     header->addWidget(label("模拟方案指纹    " + methodHash(p).left(20) + "…", "micro"));
-    header->addWidget(recipeTable(p.value("prep").toObject()["rows"].toArray(), true));
+    if (p.contains("designer"))
+        designRecord(p.value("designer").toObject());
+    header->addWidget(
+        row({button("设计依据",
+                    [this] {
+                        if (p.contains("designer"))
+                            reveal("designTrace");
+                        else
+                            go(1);
+                    }),
+             button(
+                 "方法评价实验", [this] { reveal("methodEvaluation"); }, "secondary", "chart"),
+             button("配液与 SOP", [this] { reveal("reviewRecipe"); }),
+             button("预实验数据", [this] { go(4); }), nullptr}));
+    evaluationCard();
+    auto material = card(body, "工作液配制与核查");
+    auto recipe = recipeTable(p.value("prep").toObject()["rows"].toArray(), true);
+    recipe->setObjectName("reviewRecipe");
+    material->addWidget(recipe);
     auto procedure =
         card(body, "实验操作规程", "以下为仿真与人工记录的研究草稿，不能直接用于真实仪器控制。");
     sopList(procedure, report::steps(p));
@@ -516,6 +534,10 @@ void Workspace::reviewPage() {
     if (signedOff)
         action("进入重复测定", [this] { go(6); });
     else {
+        if (p.contains("designer")) {
+            review->addWidget(label(
+                "本次批准同时保存自动测定和人工 SOP。人工数据标注为未验证，后续每批可分别选择。", "muted"));
+        }
         auto check = new QCheckBox("已核对方法、配液、验证及限制，仅批准本版本的模拟运行");
         review->addWidget(check);
         check->setObjectName("approve");

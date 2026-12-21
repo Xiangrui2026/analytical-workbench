@@ -22,7 +22,7 @@ const QStringList headings = {
     "定义分析任务",        "分析策略与约束", "虚拟仪器与仿真", "配液与标定",     "预实验与独立验证",
     "实验 SOP 与最终方案", "批次执行",       "分析结果与报告", "分析方法库",     "实验室试剂库存",
     "文献与证据",          "语言模型接入",   "流程对照研究",   "版本与操作记录", "复用已批准的方案"};
-const QStringList hints = {"从样品和研究目标开始，选择一个可执行的模拟体系。",
+const QStringList hints = {"描述需求。自动设计与实验计算完成后，由你复核。",
                            "核查定性、分档、定量和复核路径，以及每条路径的适用条件。",
                            "调整测量条件，比较仪器模拟读数与理论目标。",
                            "按工作液清单核对批次，记录操作值和实际使用浓度。",
@@ -33,7 +33,7 @@ const QStringList hints = {"从样品和研究目标开始，选择一个可执�
                            "查看原理、基质与适用范围。只有配有仿真模型的条目可直接执行。",
                            "真实药品与演示物料分别管理，模拟只使用演示物料。",
                            "从本地证据及联网题录中选择项目所需的来源。",
-                           "可选的研究建议。只有点击发送后，预览区的内容才会传给所选服务。",
+                           "选择参与方法设计、仿真选型和验证判断的模型。",
                            "比较固定检查与按信息收益选择补充实验的表现。",
                            "按版本回查方案、原始读数、修订和审批。",
                            "选择已验证的模拟方案，核对新样品。每批独立备料、校准、质控和归档。"};
@@ -214,8 +214,8 @@ void Workspace::selectProject(QString key) {
     flush();
     p = db.project(key);
     selectedRun = 0;
-    currentAI.clear();
-    aiDraft.clear();
+    if (!testing)
+        manualEditor = false;
     results = {};
     message.clear();
     errorText.clear();
@@ -360,7 +360,9 @@ void Workspace::draft(QString key, QJsonValue value) {
         p["draftAt"] = std::min(p.value("draftAt").toInt(7), page < 8 ? page : 0);
         if (p.contains("design")) {
             tip("修改后需重新检查方案，旧版本将保留。", true);
-            if (page == 0)
+            if (page == 0 && !manualEditor)
+                action("用 AI 重新设计", [this] { beginDesign(true); }, true, "ai");
+            if (page == 0 && manualEditor)
                 nextButton->setText("更新分析策略");
             if (page == 1 || page == 3)
                 action("应用并重新检查", [this] { makeDesign(); });

@@ -51,7 +51,7 @@ bool Profile::hasOptics() const {
     return channels.contains("fe") || channels.contains("cu");
 }
 bool Profile::hasTitration() const {
-    return channels.contains("total") || channels.contains("acid");
+    return channels.contains("total") || channels.contains("acid") || channels.contains("cu_tit");
 }
 const QList<Profile>& all() {
     static const auto list = read();

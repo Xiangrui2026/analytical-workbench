@@ -41,6 +41,10 @@ def sensor(kind, molar, ca_fraction, aliquot, titrant, volume):
         return acid_ph(molar, aliquot, titrant, volume), 0.0
     metals = molar * aliquot / (1000 * (aliquot + volume))
     ligand = titrant * volume / (1000 * (aliquot + volume))
+    if kind == "cu_tit":
+        # A deliberately ideal, single-metal scenario. K' and endpoint are simulation assumptions.
+        free, _, _, residual = complexation(metals, 0, ligand, kca=1e12)
+        return -math.log10(max(free, 1e-14)), abs(residual)
     ca, mg, _, residual = complexation(metals * ca_fraction, metals * (1 - ca_fraction), ligand)
     return -math.log10(max(ca + mg, 1e-14)), abs(residual)
 
@@ -54,7 +58,7 @@ class Endpoint:
         )
         self.control = c["controller"]
         self.step = c["step"]
-        self.cut = {"acid": 7.0, "total": 5.83, "ca": 6.62}[kind]
+        self.cut = {"acid": 7.0, "total": 5.83, "ca": 6.62, "cu_tit": 8.3}[kind]
         self.zone = 2.8 if kind == "acid" else 1.3
         self.start_signal = None
         self.ceiling = self.step

@@ -40,9 +40,26 @@ void procedure(Paper& out, const Obj& p) {
     int index = 0;
     for (auto s : steps(p))
         out.para(QString("%1    ").arg(++index, 2, 10, QChar('0')) + s, 20);
+    const auto strategy = p.value("design").toObject().value("strategy").toObject();
+    if (!strategy.isEmpty()) {
+        out.heading("分析路径与确认条件");
+        for (auto k : {"qualitative", "screening", "quantitative", "interference", "confirmation"})
+            out.para(strategy.value(k).toString(), 19, sub);
+    }
     out.heading("方法边界与复核");
     for (auto n : p.value("design").toObject()["notes"].toArray())
         out.para(n.toString(), 19, sub);
+    if (p.contains("designer")) {
+        const auto state = p.value("designer").toObject();
+        out.heading("设计与实验判断");
+        out.para(state.value("mode") == "llm"
+                     ? "模型  " + asText(state.value("provider")) + " / " + asText(state.value("model"))
+                     : "离线自动寻优",
+                 19, sub);
+        out.para(state.value("selection").toObject().value("reason").toString(), 19);
+        out.para(state.value("judgment").toObject().value("reason").toString(), 19);
+        out.para("复核重点  " + state.value("judgment").toObject().value("review").toString(), 19, sub);
+    }
     if (p.contains("sopNote"))
         out.para("人工意见   " + p.value("sopNote").toString(), 19, sub);
     out.para("模拟通过不构成真实方法验证。固体配制、储存、废液相容性及真机控制均需按经审核的实验室操作规程"
@@ -183,6 +200,38 @@ void results(Paper& out, const Obj& p) {
         out.table({"水平", "目标", "指派值", "反算值", "单位", "偏差 %"}, validation,
                   {8, 20, 17, 17, 20, 18});
     }
+    auto studies = p.value("methodStudies").toArray();
+    if (!studies.isEmpty()) {
+        auto study = studies.last().toObject();
+        out.heading("方法评价实验 · 最近一次");
+        out.para("同一组模拟样品，每种条件 " + asText(study.value("n")) + " 次。已保存 " +
+                     QString::number(studies.size()) + " 组评价，完整记录见 raw.json。快检只用于筛查。",
+                 18, sub);
+        QList<QStringList> rows;
+        for (auto item : study.value("rows").toArray()) {
+            auto method = item.toObject();
+            auto stats = method.value("stats").toArray();
+            if (stats.isEmpty())
+                rows << QStringList{asText(method.value("name")), "—", "—", "—", "—", "条件不满足"};
+            for (auto stat : stats) {
+                auto entry = stat.toObject();
+                auto state = method.value("screen").toBool()     ? "仅筛查"
+                             : method.value("eligible").toBool() ? "通过"
+                                                                 : "复查";
+                rows << QStringList{
+                    asText(method.value("name")),           asText(entry.value("name")),
+                    showNumber(entry.value("bias"), 4),     showNumber(entry.value("rsd"), 4),
+                    showNumber(entry.value("recovery"), 4), entry.contains("error") ? "超范围" : state};
+            }
+        }
+        out.table({"测定方法", "目标物", "偏差 %", "RSD %", "回收 %", "适用性"}, rows,
+                  {25, 18, 14, 13, 13, 17});
+        auto judge = study.value("judgment").toObject();
+        if (!judge.isEmpty())
+            out.para("模型判断   " + asText(judge.value("display")) + "    " +
+                         asText(judge.value("reason")),
+                     18, sub);
+    }
     out.space(595);
     out.heading("04    首次测定的仪器记录");
     auto raw = runs.first().toObject()["raw"].toObject();
@@ -259,7 +308,9 @@ QStringList steps(const Obj& p) {
     auto list = routine::procedure(p);
     list.prepend("登记样品 " + asText(c.value("sample")) + "，核对基质与处理前提。" +
                  asText(c.value("matrix")));
-    if (!p.value("design").toObject()["manual"].toArray().isEmpty())
+    if (c.value("prepMode") == "manual")
+        list.prepend("人工配液记录　核对工作液表，填写实际移取、定容及标定值。");
+    if (c.value("titMode") != "manual" && !p.value("design").toObject()["manual"].toArray().isEmpty())
         list.append("滴定策略 " + asText(c.value("controller")) + "，最大步长 " + num(c.value("step")) +
                     " mL，等待 " + num(c.value("mixSec")) + " s。每个循环上限 20 mL。");
     return list;

@@ -32,6 +32,13 @@ Obj configure(const Obj& source, const Obj& sample) {
             "请填写样品号和操作人。");
     c["name"] = source.value("config").toObject()["name"].toString() + " · " + name;
     c["seed"] = newSeed(c.value("seed").toInt());
+    if (sample.contains("execution")) {
+        const auto mode = sample.value("execution");
+        require(source.value("design").toObject().value("executionOptions").toArray().contains(mode),
+                "该版本未批准此执行模式。");
+        c["prepMode"] = mode;
+        c["titMode"] = mode;
+    }
     c["routine"] = true;
     return c;
 }
@@ -65,12 +72,27 @@ Arr batchProcedure(const Obj& frozen, const QString& sequence) {
     return steps;
 }
 
+Obj executionDesign(const Obj& source, const Obj& config) {
+    auto d = source.value("design").toObject(), locked = source.value("config").toObject();
+    const auto mode = config.value("prepMode");
+    if (d.value("executionOptions").toArray().contains(mode) && mode == config.value("titMode")) {
+        locked["prepMode"] = mode;
+        locked["titMode"] = mode;
+        if (mode == "manual") {
+            const auto variant = d.value("manualVariant").toObject();
+            require(!variant.value("sop").toArray().isEmpty(), "缺少已批准的人工规程。");
+            for (auto key : {"sop", "sequenceIndex"})
+                d[key] = variant.value(key);
+        }
+    }
+    require(fixedConditions(config) == fixedConditions(locked), "复用方法的锁定参数发生变化。");
+    return d;
+}
+
 Obj create(const Obj& source, const Obj& c, const Obj& check) {
     const auto failures = violations(check);
     require(failures.isEmpty(), failures.join("\n"));
-    require(fixedConditions(c) == fixedConditions(source.value("config").toObject()),
-            "复用方法的锁定参数发生变化。");
-    auto design = source.value("design").toObject();
+    auto design = executionDesign(source, c);
     for (auto key :
          {"constraints", "required", "volume", "rows", "avoided", "avoidedSampleMl", "sequence", "engine"})
         design[key] = check.value(key);

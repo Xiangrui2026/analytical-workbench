@@ -103,6 +103,23 @@ void Workspace::plansPage() {
         auto quick = new QCheckBox("核查通过后自动备料并开始测定，仅扣减模拟库存");
         quick->setObjectName("runNow");
         quick->setVisible(automatic);
+        const bool canSwitch =
+            source.value("design").toObject().value("executionOptions").toArray().contains("manual");
+        auto mode = select({"全自动 · 虚拟配液与仪器", "人工 SOP · 配液与滴定记录"});
+        mode->setObjectName("executionMode");
+        if (canSwitch) {
+            form->addWidget(field("本批执行方式", mode));
+            form->addWidget(
+                label("人工模式以已批准的人工规程记录，光度读数仍使用虚拟 UV-Vis。人工操作未经实样验证。",
+                      "micro"));
+            connect(mode, &QComboBox::currentIndexChanged, quick, [quick](int i) {
+                quick->setChecked(false);
+                quick->setVisible(i == 0);
+            });
+        } else {
+            delete mode;
+            mode = nullptr;
+        }
         form->addWidget(quick);
         auto note = card(body, {}, {}, "mint");
         note->addWidget(row({ui::stat("模型与外部检索", "0 次", "本批全程离线"),
@@ -110,15 +127,18 @@ void Workspace::plansPage() {
                              ui::stat("保留批内核查", "每次", "校准、空白及独立核查")}));
         action(
             "创建复用批次",
-            [this, name, who, n, available, values, source, automatic, quick, consent] {
+            [this, name, who, n, available, values, source, automatic, quick, consent, mode] {
                 Obj sample{{"sample", name->text().trimmed()},
                            {"operator", who->text().trimmed()},
                            {"n", n->value()},
                            {"sampleMl", available->value()}};
                 for (auto it = values.cbegin(); it != values.cend(); ++it)
                     sample[it.key()] = it.value()->value();
+                if (mode)
+                    sample["execution"] = mode->currentIndex() == 1 ? "manual" : "auto";
                 if (consent->isChecked())
-                    newRoutine(source, routine::configure(source, sample), automatic && quick->isChecked());
+                    newRoutine(source, routine::configure(source, sample),
+                               automatic && quick->isChecked() && (!mode || mode->currentIndex() == 0));
             },
             false, "arrow");
         connect(consent, &QCheckBox::toggled, nextButton, &QPushButton::setEnabled);

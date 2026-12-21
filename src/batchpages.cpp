@@ -1,3 +1,4 @@
+#include "domain/routine.h"
 #include "report.h"
 #include "workspace.h"
 
@@ -50,6 +51,28 @@ void Workspace::batchPage() {
     auto runs = p.value("runs").toArray();
     int n = c.value("n").toInt(), count = runs.size();
     bool ended = p.contains("summary");
+    if (p.contains("designer") && !running && !count && !ended) {
+        auto pick = card(
+            body, "执行已批准方法",
+            "下方按钮直接启动本批虚拟仪器。人工操作可查看 SOP，或按原方法另建独立的手工记录批次。", "mint");
+        pick->addWidget(row({button("查看人工 SOP",
+                                    [this] {
+                                        auto view = p;
+                                        auto c = view.value("config").toObject();
+                                        c["prepMode"] = "manual";
+                                        c["titMode"] = "manual";
+                                        view["config"] = c;
+                                        view["design"] = routine::executionDesign(p, c);
+                                        dialogText(this, "人工 SOP · 仅作研究演练",
+                                                   report::steps(view).join("\n\n"));
+                                    }),
+                             button("选择人工或自动批次",
+                                    [this] {
+                                        selectedPlan = planId(p);
+                                        go(14);
+                                    }),
+                             nullptr}));
+    }
     auto l = card(body);
     progress = new QProgressBar;
     progress->setRange(0, n);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AnalyticalWorkbench VERSION 0.3.0 LANGUAGES CXX)
+project(AnalyticalWorkbench VERSION 0.4.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -35,6 +35,8 @@ qt_add_executable(chempilot WIN32 src/main.cpp src/window.cpp src/plots.cpp
     src/resources.cpp
     src/network.cpp
     src/scenarios.cpp
+    src/autodesign.cpp
+    src/evaluation.cpp
     src/study.cpp
     src/plans.cpp
 )
@@ -75,6 +77,8 @@ if(BUILD_TESTING)
   add_test(NAME laboratory COMMAND ${Python3_EXECUTABLE} -X utf8 -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "*_test.py")
   add_test(NAME desktop COMMAND chempilot --self-test)
   add_test(NAME workflow COMMAND chempilot --workflow-test)
+  add_test(NAME automatic_design COMMAND chempilot --design-test)
+  set_tests_properties(automatic_design PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 130)
   add_test(NAME report_replay COMMAND ${Python3_EXECUTABLE} -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/tests/exports.py $<TARGET_FILE:chempilot>)
   set_tests_properties(report_replay PROPERTIES TIMEOUT 210)
   add_test(NAME local_api COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_api.py $<TARGET_FILE:chempilot>)

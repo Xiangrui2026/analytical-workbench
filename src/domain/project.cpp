@@ -92,8 +92,9 @@ int reached(const Obj& p) {
 }
 QString methodHash(const Obj& p) {
     Obj frozen;
-    for (auto k : {"id", "version", "config", "design", "forecast", "prep", "pre", "verify", "sources",
-                   "document", "photo", "sopNote", "aiReview", "basis", "methodNote", "selection"})
+    for (auto k :
+         {"id", "version", "config", "design", "forecast", "prep", "pre", "verify", "sources", "document",
+          "photo", "sopNote", "aiReview", "basis", "methodNote", "selection", "designer", "methodStudies"})
         if (p.contains(k))
             frozen[k] = p[k];
     return hashOf(frozen);
@@ -123,6 +124,9 @@ Obj revisedProject(const Obj& p, const QString& why, int keep) {
     if (keep < 0 || keep > 2)
         fail("无效的修订起点。");
     Obj next = p;
+    next.remove("designerWork");
+    next.remove("designer");
+    next.remove("methodStudies");
     next["config"] = p.value(p.contains("draft") ? "draft" : "config");
     next.remove("draft");
     next.remove("draftAt");

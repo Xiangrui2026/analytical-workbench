@@ -44,6 +44,10 @@ foreach ($name in @("gcc","mingw-w64")) {
 Copy-Item -LiteralPath $QtLicensePath -Destination (Join-Path $notices.FullName "Qt-LGPL-3.0.txt")
 Copy-Item -LiteralPath (Join-Path $mingw "licenses/gcc/COPYING3") -Destination (Join-Path $notices.FullName "GPL-3.0.txt")
 Copy-Item -LiteralPath (Join-Path $project "LICENSE"), (Join-Path $project "README.md"), (Join-Path $project "docs/THIRD_PARTY.md") -Destination $target
+$docs = New-Item -ItemType Directory -Path (Join-Path $target "docs") -Force
+foreach ($guide in @("test-drive.md", "architecture.md", "THIRD_PARTY.md", "design-loop.md")) {
+    Copy-Item -LiteralPath (Join-Path $project ("docs/" + $guide)) -Destination $docs.FullName
+}
 Copy-Item -LiteralPath (Join-Path $project "docs/test-drive.md") -Destination $target
 foreach ($file in @("platforms/qwindows.dll","platforms/qoffscreen.dll","sqldrivers/qsqlite.dll",
          "tls/qschannelbackend.dll","imageformats/qjpeg.dll","Qt6Widgets.dll","Qt6Network.dll",

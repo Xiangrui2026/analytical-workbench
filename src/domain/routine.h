@@ -10,6 +10,7 @@ Obj create(const Obj& source, const Obj& config, const Obj& check);
 Obj authorize(const Obj& current);
 Obj derive(const Obj& source);
 QStringList violations(const Obj& check);
+Obj executionDesign(const Obj& source, const Obj& config);
 Arr batchProcedure(const Obj& frozen, const QString& sequence);
 QStringList procedure(const Obj& record);
 } // namespace routine

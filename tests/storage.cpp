@@ -76,7 +76,7 @@ void versionChecks(const QString& path) {
     Store first(path);
     Store second(path);
     auto old = first.project("old");
-    check(old.value("serial") == 1 && catalog::all().size() == 6, "legacy record survived");
+    check(old.value("serial") == 1 && catalog::all().size() >= 7, "legacy record survived");
     auto stale = second.project("old");
     first.save(old);
     reject([&] { second.save(stale); }, "stale save was accepted");

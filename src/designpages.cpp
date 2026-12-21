@@ -26,7 +26,15 @@ QWidget* pairs(QString key, QString value) {
     return row({w, label(value, "body")});
 }
 } // namespace
-void Workspace::taskPage() {
+void Workspace::manualTaskPage() {
+    body->addWidget(row({button(
+                             "返回自动设计",
+                             [this] {
+                                 manualEditor = false;
+                                 render(0);
+                             },
+                             "secondary", "ai"),
+                         nullptr}));
     auto hor = new QHBoxLayout;
     hor->setSpacing(16);
     body->addLayout(hor);
@@ -227,8 +235,9 @@ void Workspace::designPage() {
     if (method.hasTitration())
         controls << field("滴定取样", num("aliquot", 1, 50, 3, "mL"))
                  << field(profile == "acid" ? "NaOH 工作液" : "EDTA 工作液",
-                          profile == "acid" ? num("titrant", 5, 500, 3, "mmol/L")
-                                            : num("edta", 1, 50, 3, "mmol/L"));
+                          profile == "acid"         ? num("titrant", 5, 500, 3, "mmol/L")
+                          : profile == "copper_tit" ? num("cuEdta", 0.05, 5, 3, "mmol/L")
+                                                    : num("edta", 1, 50, 3, "mmol/L"));
     controls << field("可用原样", num("sampleMl", 1, 1000000, 1, "mL"));
     addInputs(pre, controls);
     auto graph = card(body, "误差影响范围", "选择一个共用来源，检查哪些测量或推导量会受到影响。");
@@ -258,7 +267,7 @@ void Workspace::simulationPage() {
                                                {"ideal", "precision", "stress"})),
                       field("随机种子", num("seed", 1, 2e9, 0)),
                       field("每步等待", num("mixSec", .1, 30, 1, "s"))});
-    if (profile != "iron" && profile != "copper" && profile != "metals") {
+    if (catalog::get(profile).hasTitration()) {
         block->addWidget(rule());
         block->addWidget(row({label("虚拟滴定仪", "field"), badge("20 mL  ·  0.001 mL", "neutral")}));
         addInputs(block, {field("加液策略", choice("controller",
@@ -274,7 +283,7 @@ void Workspace::simulationPage() {
         block->addWidget(
             label("仅用滴定管指示体积和传感器信号。数据不足或残差过大时回退到穿越插值。", "micro"));
     }
-    if (profile != "hardness" && profile != "acid") {
+    if (catalog::get(profile).hasOptics()) {
         block->addWidget(rule());
         block->addWidget(row({label("虚拟 UV-Vis", "field"), badge("0.0001 Abs", "neutral")}));
         QList<QWidget*> fields{field("比色皿光程", num("path", 1, 50, 2, "mm"))};
@@ -289,7 +298,7 @@ void Workspace::simulationPage() {
     addInputs(qc, {field("配液最大偏差", num("prepLimit", .01, 10, 2, "%")),
                    field("核查 / 回收容差", num("tolerance", .1, 30, 2, "%")),
                    field("平行 RSD 上限", num("maxRsd", .01, 30, 2, "%"))});
-    if (profile != "hardness" && profile != "acid")
+    if (catalog::get(profile).hasOptics())
         addInputs(qc,
                   {field("校准 R² 下限", num("minR2", .8, 1, 5)),
                    field("光谱空白上限", num("blank", .0001, .2, 4, "Abs"))},

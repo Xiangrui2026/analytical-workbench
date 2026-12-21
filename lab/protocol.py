@@ -31,6 +31,7 @@ LIMITS = {k: tuple(a["limits"]) for k, a in CATALOG["analytes"].items() if "limi
     "aliquot": (1, 50),
     "titrant": (5, 500),
     "edta": (1, 50),
+    "cuEdta": (0.05, 5),
     "maxRsd": (0.01, 30),
     "tolerance": (0.1, 30),
     "minR2": (0.80, 1),
@@ -61,7 +62,8 @@ ACTIONS = {
     "lag": "延长混匀与稳定时间",
     "interferent": "增加正交选择性挑战",
 }
-TIT = ("acid", "total", "ca")
+TIT = ("acid", "total", "ca", "cu_tit")
+CU = 63.546  # S15
 # Mass basis constants for this synthetic water panel. See S08.
 CA, MG, CACO3 = 40.078, 24.305, 100.087
 
@@ -97,14 +99,16 @@ def channels(c):
 
 
 def truth(c, b):
+    if b == "cu_tit":
+        return c["cu"]
     if b == "total":
         return (c["ca"] / CA + c["mg"] / MG) * CACO3
     return c[b]
 
 
 def endpoint(c, b, value):
-    molar = {"acid": 1, "total": CACO3, "ca": CA}[b]
-    return value / molar * c["aliquot"] / (c["titrant"] if b == "acid" else c["edta"])
+    molar = {"acid": 1, "total": CACO3, "ca": CA, "cu_tit": CU}[b]
+    return value / molar * c["aliquot"] / c[{"acid": "titrant", "cu_tit": "cuEdta"}.get(b, "edta")]
 
 
 def kit(c):
@@ -150,15 +154,22 @@ def kit(c):
         bas = "naoh" if acid else "edta"
         strength = 1000 if acid else 100
         label = "NaOH" if acid else "EDTA"
-        factor = 1 if acid else 2
+        copper = "cu_tit" in channels(c)
+        factor = 1 if acid or copper else 2
         # Allocate one kit at preparation. Reserve the maximum volume for each burette cycle.
         final = 50 * math.ceil(factor * n * (20 * phases + 1) / 50)
         qty = solution(
-            bas, bas, label + " 工作滴定液", strength, c["titrant" if acid else "edta"], final, "mmol/L"
+            bas,
+            bas,
+            label + " 工作滴定液",
+            strength,
+            c["titrant" if acid else "cuEdta" if copper else "edta"],
+            final,
+            "mmol/L",
         )
         stock(bas, f"{label} 母液 {strength} mmol/L", qty)
         stock(bas + "ref", "独立核查与加标包 · " + label, factor * n * phases, "份")
-        if not acid:
+        if not acid and not copper:
             stock("ph10", "硬度缓冲与指示剂包", n * phases, "份")
             stock("ph12", "钙选择性缓冲与指示剂包", n * phases, "份")
     stock("negative", "阴性模拟基质对照", n * len(channels(c)), "份")
@@ -299,6 +310,14 @@ def plan(c):
                 notes.append(
                     "排除其他酸、缓冲组分与 CO₂ 影响。滴定结果表征强酸当量，不能单独鉴别阴离子。"
                 )
+            elif b == "cu_tit":
+                refs.update(["S04", "S15"])
+                work.append(
+                    "铜络合滴定　假定分离后的铜定量转为可滴定 Cu(II)。用独立空白修正，按 1∶1 计量，以净耗量和校准浓度换算铜质量浓度。"
+                )
+                notes.append(
+                    "仅为单一金属仿真，条件常数 10¹² 和 pCu 8.3 为模型设定。实际水样应先验证选择性、分离回收和终点，不可将滴定总量直接解释为铜。"
+                )
             elif b == "total":
                 refs.update(["P13", "S05", "S06", "S08"])
                 work.append(
@@ -320,13 +339,13 @@ def plan(c):
                     tit + " 滴定",
                     "定量",
                     "分样、空白与标定",
-                    "P23 · S03" if b == "acid" else "S05 · S06",
+                    "P23 · S03" if b == "acid" else "S04 · S15" if b == "cu_tit" else "S05 · S06",
                 ],
                 ["B", title, "缩小体积试滴", "半定量候选", "核查体积与误差放大", "设计假设"],
                 [
                     "C",
                     title,
-                    "酸碱试纸" if b == "acid" else "硬度色阶",
+                    "酸碱试纸" if b == "acid" else "铜显色分档" if b == "cu_tit" else "硬度色阶",
                     "保留初筛",
                     "仅趋势，不能定量分辨物种",
                     "设计假设",
@@ -347,7 +366,7 @@ def plan(c):
         work.append(
             f"{mode}　每份样品 {c['aliquot']:g} mL。净体积 = 终读 − 初读 − 空白，物质的量 = 标定浓度 × 净体积。配位滴定以游离金属响应模拟指示终点。"
         )
-    if "total" in channels(c) and c["titMode"] == "auto":
+    if ("total" in channels(c) or "cu_tit" in channels(c)) and c["titMode"] == "auto":
         if c["controller"] == "adaptive" and c["estimator"] == "balance":
             work.append(
                 "络合终点　用指示体积与 pM 拟合局部物料平衡。缺少双侧数据、系数异常或残差超限时回退到阈值穿越。两种估计及选择依据均保留。"

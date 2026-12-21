@@ -14,6 +14,7 @@ class Workspace final : public QMainWindow {
 public:
     explicit Workspace(const QString& folder);
     bool workflowTest(const QString& output, bool capture);
+    bool designerTest(const QString& folder, bool capture);
     bool networkTest(const QString& endpoint);
 
 protected:
@@ -39,7 +40,8 @@ private:
     QProgressBar* progress = nullptr;
     QTableWidget* entryTable = nullptr;
     QString provider = "DeepSeek", model = "deepseek-flash", endpoint = "https://api.deepseek.com", token;
-    QString query, engine = "Crossref", openAlexKey, aiDraft, currentAI;
+    QString query, engine = "Crossref", openAlexKey;
+    bool manualEditor = false;
     Arr results;
     bool inventoryDemo = false;
     int selectedRun = 0;
@@ -103,7 +105,17 @@ private:
     void addMethod();
     void importDoc();
     void lookup(QString local = {});
-    void completion(QString custom = {});
+    void modelChat(const Arr& messages, std::function<void(QString)> accept);
+    void manualTaskPage();
+    void beginDesign(bool external);
+    void designTurn(Obj request);
+    void handleTurn(Obj output);
+    void sendDesignTurn(Obj pending);
+    void installDesign(Obj state);
+    void designRecord(const Obj& state, bool pending = false);
+    void evaluationCard();
+    void judgeStudy();
+    void evaluateMethods(Arr ids, int count);
     void sendWeb(QNetworkRequest request, QByteArray post, std::function<void(Obj)> onOk);
     void analysisCard(const Obj& record, QString title);
     void changeControl(QString option);

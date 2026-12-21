@@ -58,13 +58,14 @@ void Store::checkRoutine(const Obj& p) const {
         return;
     const auto source = plan(planId(p));
     const auto original = source.value("config").toObject(), c = p.value("config").toObject();
-    const auto frozen = source.value("design").toObject(), current = p.value("design").toObject();
-    if (!c.value("routine").toBool() || fixedConditions(original) != fixedConditions(c) ||
-        !current.value("ok").toBool() || c.value("seed") == original.value("seed") ||
-        frozen.value("version") != "cp-protocol/3" || frozen.value("version") != current.value("version") ||
-        p.contains("draft") || p.contains("pre") || p.contains("verify"))
+    const auto frozen = routine::executionDesign(source, c), current = p.value("design").toObject();
+    if (!c.value("routine").toBool() || !current.value("ok").toBool() ||
+        c.value("seed") == original.value("seed") || frozen.value("version") != "cp-protocol/3" ||
+        frozen.value("version") != current.value("version") || p.contains("draft") || p.contains("pre") ||
+        p.contains("verify"))
         fail("复用条件和批准方案不一致，请基于原方案建立新设计。");
-    for (auto key : {"routes", "notes", "refs", "manual", "edges", "impact"})
+    for (auto key : {"routes", "notes", "refs", "manual", "edges", "impact", "manualVariant", "strategy",
+                     "method", "executionOptions"})
         if (current.value(key) != frozen.value(key))
             fail("方法步骤或来源发生变化，禁止直接复用。");
     if (current.value("sequenceIndex") != frozen.value("sequenceIndex") ||

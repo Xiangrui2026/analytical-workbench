@@ -1,4 +1,5 @@
 #include "domain/routine.h"
+#include "report.h"
 #include "workspace.h"
 
 #include <QApplication>
@@ -32,6 +33,8 @@ bool pump(std::function<bool()> done, int timeout = 40000) {
 } // namespace
 bool Workspace::workflowTest(const QString& output, bool capture) {
     testing = true;
+    manualEditor = true;
+    render(0);
     try {
         auto idle = [&] {
             require(pump([&] { return !lab.busy() && !running && activeReply.isNull(); }),
@@ -263,6 +266,7 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         }
         require(refused && db.plan(bound, false).value("id") == art, "withdrawn plan after revision");
         qInfo() << "WITHDRAWAL OK";
+        manualEditor = true;
         newProject("Failure case");
         draft("fault", "stock");
         advance(1);
@@ -285,6 +289,7 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         advance(4);
         require(reached(p) == 5, "reinspection after intervention");
         qInfo() << "RECOVERY OK";
+        manualEditor = true;
         newProject("Comparison recovery");
         draft("profile", "iron");
         draft("wlFe", 610);
@@ -298,6 +303,7 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         applyComparison(candidates, preferred);
         idle();
         require(p.contains("selection") && cfg()["wlFe"] == 450 && reached(p) == 2, "candidate acceptance");
+        manualEditor = true;
         newProject("Insufficient materials");
         advance(1);
         advance(2);
@@ -324,6 +330,105 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         return false;
     }
 }
+bool Workspace::designerTest(const QString& folder, bool capture) {
+    testing = true;
+    auto idle = [this] {
+        require(pump([this] { return !lab.busy() && !running && activeReply.isNull(); }), "design timeout");
+        require(errorText.isEmpty(), errorText);
+    };
+    auto image = [&](QString key) {
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "designer page horizontally clipped");
+        if (capture)
+            require(grab().save(folder + "/" + key + ".png"), "designer screenshot");
+    };
+    auto click = [this, &idle](QString id) {
+        auto button = sheet->findChild<QPushButton*>(id);
+        require(button && button->isEnabled(), id);
+        button->click();
+        idle();
+    };
+    resize(1280, 850);
+    draft("task", "水样中铜约 1.6 mg/L，比较光度法和滴定法，保留现场快检，平行测定 3 次。");
+    draft("sample", "CU-001");
+    render(0);
+    image("01-brief");
+    click("offlineDesign");
+    require(page == 5 && reached(p) == 5 && !p.contains("approval"), "machine did not stop at review");
+    auto state = p.value("designer").toObject();
+    auto overview = json(Obj{{"rows", state.value("overview")}});
+    require(overview.contains("M02") && overview.contains("M23"), "copper pair missing");
+    require(state.value("events").toArray().size() == 3, "decision trail");
+    image("02-review");
+    resize(1060, 710);
+    image("02-compact");
+    resize(1280, 850);
+    click("runStudy");
+    QApplication::processEvents();
+    if (auto w = sheet->findChild<QWidget*>("methodEvaluation"))
+        scroll->verticalScrollBar()->setValue(w->mapTo(sheet, QPoint(0, 0)).y() - 50);
+    image("03-comparison");
+    auto studies = p.value("methodStudies").toArray();
+    require(studies.size() == 1 && studies.first().toObject().value("rows").toArray().size() >= 2,
+            "method study");
+    render(5);
+    auto approve = sheet->findChild<QCheckBox*>("approve");
+    require(approve && !nextButton->isEnabled(), "human approval missing");
+    if (capture) {
+        require(report::sop(p, folder + "/SOP-preview.pdf"), "SOP preview");
+        // Produce the example report only in a separate, explicitly labelled test workspace.
+        Workspace example(folder + "/verified");
+        auto trial = example.p;
+        trial["draft"] = p.value("config");
+        trial["id"] = example.p.value("id");
+        auto state = p.value("designer").toObject();
+        Obj content;
+        for (auto key : {"design", "config", "forecast", "prep", "pre", "verify"})
+            content[key] = p.value(key);
+        state["trial"] = content;
+        example.p = trial;
+        example.testing = true;
+        example.installDesign(state);
+        example.remember("methodStudies", studies, "载入独立仿真评价示例");
+        example.remember("sopNote", "软件自测样例，由测试程序模拟批准，未经人工审核或实样验证。",
+                         "演示自测");
+        example.sign();
+        example.batch();
+        require(pump([&example] { return !example.lab.busy() && !example.running; }),
+                "example batch timeout");
+        require(example.p.contains("file") && example.p.value("summary").toObject().value("ok").toBool(),
+                "example report failed");
+        require(reached(p) == 5 && !p.contains("approval"), "example mutated review project");
+        return true;
+    }
+    approve->click();
+    nextButton->click();
+    idle();
+    require(reached(p) == 6, "approval");
+    auto id = planId(p);
+    const auto original = db.plan(id);
+    require(methodHash(original) == methodHash(p), "approval snapshot differs from reviewed design");
+    nextButton->click();
+    idle();
+    require(p.value("summary").toObject().value("ok").toBool() &&
+                QFileInfo(p.value("file").toString()).size() > 5000,
+            "automatic run");
+    go(14);
+    auto mode = sheet->findChild<QComboBox*>("executionMode");
+    require(mode, "manual variant missing");
+    mode->setCurrentIndex(1);
+    sheet->findChild<QCheckBox*>("scopeCheck")->click();
+    nextButton->click();
+    idle();
+    require(page == 3 && cfg().value("prepMode") == "manual" && cfg().value("titMode") == "manual" &&
+                entryTable && !p.contains("designer"),
+            "manual reuse");
+    require(db.plan(id) == original && planId(p) == id, "frozen design changed");
+    db.checkRoutine(p);
+    qInfo() << "AUTOMATIC DESIGN OK";
+    return true;
+}
+
 bool Workspace::networkTest(const QString& local) {
     testing = true;
     require(QUrl(local).host() == "127.0.0.1", "loopback tests only");
@@ -333,11 +438,12 @@ bool Workspace::networkTest(const QString& local) {
         provider = name;
         model = "pilot-test";
         token = "synthetic-canary-299";
-        currentAI.clear();
-        aiDraft = "check " + QString(name);
-        completion(local + "/v1");
+        QString check = "check " + QString(name), answer;
+        endpoint = local + "/v1";
+        modelChat(Arr{Obj{{"role", "user"}, {"content", check}}},
+                  [&answer](QString text) { answer = text; });
         idle();
-        require(currentAI == aiDraft, "chat response");
+        require(answer == check, "chat response");
         require(!json(p).contains(token.toUtf8()), "key leak");
     }
     query = "water 滴定";
@@ -351,7 +457,43 @@ bool Workspace::networkTest(const QString& local) {
         linkPaper(results.first().toObject());
     }
     require(p.value("sources").toArray().size() == 1, "DOI deduplication");
-    completion(local + "/fail");
+    render(0);
+    draft("task", "测量水样中的铜约 1.6 mg/L，平行测定 3 次，保留快速比色。");
+    draft("operator", "private-operator");
+    draft("sample", "private-sample-id");
+    render(0);
+    require(nextButton->text().contains("AI"), "task does not start AI design");
+    nextButton->click();
+    require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "designer timeout");
+    if (!errorText.isEmpty())
+        qCritical() << errorText;
+    require(reached(p) == 5 && page == 5 && !p.contains("approval"), "AI did not reach independent review");
+    require(cfg().value("profile") == "copper" && cfg().value("n") == 3 && cfg().value("path") == 11.5,
+            "model decision did not change experiment");
+    auto state = p.value("designer").toObject();
+    require(state.value("requests").toArray().size() == 3 && !p.contains("designerWork") &&
+                !json(p).contains(token.toUtf8()),
+            "AI trace or redaction");
+    require(p.value("design").toObject().value("method") == "M02", "method identifier");
+    auto study = sheet->findChild<QPushButton*>("runStudy");
+    require(study, "method experiment missing");
+    study->click();
+    require(pump([this] { return !lab.busy(); }), "study timeout");
+    require(p.value("methodStudies").toArray().size() == 1 && reached(p) == 5, "study recording");
+    auto judge = sheet->findChild<QPushButton*>("judgeStudy");
+    require(judge, "method judgment missing");
+    judge->click();
+    idle();
+    require(p.value("methodStudies").toArray().last().toObject().value("judgment").toObject().value("id") ==
+                "current",
+            "study not judged");
+    auto approve = sheet->findChild<QCheckBox*>("approve");
+    require(approve && !nextButton->isEnabled(), "human gate bypassed");
+    approve->click();
+    nextButton->click();
+    require(reached(p) == 6 && db.plan(planId(p)).contains("designer"), "design not approved");
+    endpoint = local + "/fail";
+    modelChat(Arr{Obj{{"role", "user"}, {"content", "fail"}}}, [](QString) {});
     idle();
     require(errorText.contains("401") && !feedback->text().contains(token), "redacted 401");
     return true;

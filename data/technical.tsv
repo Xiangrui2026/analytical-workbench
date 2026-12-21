@@ -13,6 +13,7 @@ S11	NEMI · 3500-Cu B	铜的新亚铜灵法检索卡	https://www.nemi.gov/method
 S12	NIST · Exact binomial confidence limits	审核模拟流程错误放行的单侧二项上界	https://itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbici.htm
 S13	Eurachem · Compliance assessment	决策阈值与不确定度、复核区	https://www.eurachem.org/index.php/publications/guides/uncertcompliance
 S14	USGS · Water hardness calculations	总硬度基准和单位复核	https://pubs.usgs.gov/sir/2010/5024/pdf/sir20105024_appendixes.pdf
+S15	CIAAW · Atomic Weight of Copper	铜的摩尔质量数值 63.546，用于虚拟一比一计量换算	https://ciaaw.org/copper.htm
 T01	OpenAI · Chat Completions	可选文字建议接口	https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 T02	OpenAI · GPT-4.1 mini	初始模型标识	https://developers.openai.com/api/docs/models/gpt-4.1-mini
 T03	DeepSeek · First API call	接入地址和模型标识	https://api-docs.deepseek.com/

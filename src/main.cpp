@@ -45,17 +45,20 @@ int main(int argc, char** argv) {
             return app.exec();
         }
         if (args.contains("--workflow-test") || args.contains("--showcase") ||
-            args.contains("--network-test")) {
+            args.contains("--network-test") || args.contains("--design-example") ||
+            args.contains("--design-test")) {
             QTemporaryDir tmp;
             if (!tmp.isValid())
                 return 2;
-            bool capture = args.contains("--showcase");
+            bool capture = args.contains("--showcase") || args.contains("--design-example");
             if (capture && (args.size() != 3 || QDir(args.at(2)).exists() || !QDir().mkpath(args.at(2))))
                 return 2;
             auto path = capture ? QDir(args.at(2)).absolutePath() : tmp.path();
             Workspace w(path);
             w.show();
             app.processEvents();
+            if (args.contains("--design-example") || args.contains("--design-test"))
+                return w.designerTest(path, capture) ? 0 : 1;
             if (args.contains("--network-test"))
                 return args.size() == 3 && w.networkTest(args.at(2)) ? 0 : 1;
             return w.workflowTest(path, capture) ? 0 : 1;

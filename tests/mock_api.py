@@ -29,6 +29,61 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         assert self.path == "/v1/chat/completions"
         msg = payload["messages"][0]
+        if msg["role"] == "system":
+            task = json.loads(payload["messages"][1]["content"])
+            assert "private-operator" not in str(task) and "private-sample-id" not in str(task)
+            stage = task["stage"]
+            calls.append(stage)
+            if stage == "evaluate":
+                assert "task" not in task and all("trials" not in m for m in task["methods"])
+                assert any(m["id"] == "copper_tit" for m in task["methods"])
+                reply = dict(id="current", reason="精密度符合模拟判据，保留筛查。")
+            elif stage == "propose":
+                assert "铜" in task["task"] and task["evidence"]
+                reply = dict(
+                    decision="propose",
+                    profile="copper",
+                    goal="balanced",
+                    strategy={
+                        k: "设计示例 · " + k
+                        for k in (
+                            "qualitative",
+                            "screening",
+                            "quantitative",
+                            "interference",
+                            "confirmation",
+                        )
+                    },
+                    candidates=[
+                        dict(name="条件 A", parameters={"path": 10}),
+                        dict(name="条件 B", parameters={"path": 11.5, "wlCu": 559}),
+                    ],
+                    reason="水样铜的独立显色与快速筛查。",
+                )
+            elif stage == "select":
+                assert (
+                    task["candidates"][1]["eligible"] and task["candidates"][1]["stats"][0]["rsd"] >= 0
+                )
+                reply = dict(decision="select", index=1, reason="通过核查后选择较长的光程。")
+            else:
+                assert stage == "judge" and task["checks"]["ok"] and task["selected"]["index"] == 1
+                assert len(task["checks"]["verify"]["values"]) == 3 and task["checks"]["maxErrorPct"] < 5
+                reply = dict(
+                    decision="submit", reason="三水平偏差均低于 5%。", review="确认水样形态与光程。"
+                )
+            self.data(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(reply, ensure_ascii=False),
+                            }
+                        }
+                    ]
+                }
+            )
+            return
         assert msg["role"] == "user"
         calls.append(msg["content"])
         self.data({"choices": [{"message": {"role": "assistant", "content": msg["content"]}}]})
@@ -80,4 +135,12 @@ if __name__ == "__main__":
             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         )
         server.shutdown()
-        assert calls == ["check OpenAI", "check DeepSeek", "check 兼容服务"]
+        assert calls == [
+            "check OpenAI",
+            "check DeepSeek",
+            "check 兼容服务",
+            "propose",
+            "select",
+            "judge",
+            "evaluate",
+        ]

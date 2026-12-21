@@ -22,6 +22,12 @@ SOURCES = (
     "review.py",
     "relay.py",
     "lineage.py",
+    "design_loop.py",
+    "design_contract.py",
+    "method_evaluation.py",
+    "planner.py",
+    "intake.py",
+    "instruments.py",
 )
 
 

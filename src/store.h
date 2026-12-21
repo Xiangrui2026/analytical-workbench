@@ -38,7 +38,7 @@ public:
     void receive(const Obj& item);
     void adjust(QString id, double qty, QString why);
     Arr requirements(const Obj& plan, bool demo) const;
-    void applyPreparation(Obj& p, Obj prep);
+    void applyPreparation(Obj& p, Obj prep, const Obj& archive = {});
     void archiveAndSave(const Obj& before, Obj& after, QString why);
 
 private:

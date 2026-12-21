@@ -2,6 +2,7 @@
   "schema": 1,
   "analytes": {
     "fe": {"label":"Fe(III)", "unit":"mg/L", "limits":[0,2000]},
+    "cu_tit": {"label":"已分离 Cu(II)", "unit":"mg/L"},
     "cu": {"label":"可显色铜", "unit":"mg/L", "limits":[0,200]},
     "ca": {"label":"钙", "unit":"mg/L", "limits":[0,400]},
     "mg": {"label":"镁（差量）", "unit":"mg/L", "limits":[0,200]},
@@ -23,6 +24,11 @@
       "id":"copper", "name":"铜 · 双喹啉甲酸法", "channels":["cu"], "inputs":["cu"],
       "instruments":"UV-Vis  +  RGB", "scope":"独立校准与加标", "threshold":2, "guard":0.2,
       "task":"测定水样中的可显色铜，核查量程及基质影响，给出现场分档与复核方案。"
+    },
+    {
+      "id":"copper_tit", "name":"铜 · 单金属络合滴定", "channels":["cu_tit"], "inputs":["cu"],
+      "instruments":"EDTA 滴定 · pCu", "scope":"模拟已分离铜，假设无其他络合金属", "threshold":2, "guard":0.2,
+      "task":"对已分离水样中的铜进行 EDTA 滴定，核查模拟终点并与光度法比较。"
     },
     {
       "id":"metals", "name":"铁与铜 · 分样光度法", "channels":["fe","cu"], "inputs":["fe","cu"],

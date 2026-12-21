@@ -100,7 +100,7 @@ class Chemistry(unittest.TestCase):
         self.assertRaises(ValueError, dispatch, {"command": "prepare", "config": {"prepMode": "manual"}})
         self.assertRaises(ValueError, dispatch, {"command": "execute_shell"})
 
-    def test_six_templates(self):
+    def test_catalog_templates(self):
         for profile in BRANCHES:
             c = checked(dict(profile=profile))
             p = prepare(c, "pre")

@@ -6,7 +6,7 @@ from math import sqrt
 from statistics import fmean, stdev
 
 from instruments import fault, manual_titration, noise_scale, optics, prepare, stream, titrate
-from protocol import CA, CACO3, LABEL, MG, TIT, UNITS, UV, channels, plan, truth
+from protocol import CA, CACO3, CU, LABEL, MG, TIT, UNITS, UV, channels, plan, truth
 
 
 def challenge(c, stage, index):
@@ -20,7 +20,7 @@ def challenge(c, stage, index):
     v = (3.5, 7.1, 12.8)[index] / c["aliquot"]
     return c | dict(
         fe=80 * frac * c["dilution"],
-        cu=4 * frac * c["dilution"],
+        cu=v * c["cuEdta"] * CU if c["profile"] == "copper_tit" else 4 * frac * c["dilution"],
         acid=v * c["titrant"],
         ca=0.62 * v * c["edta"] * CA,
         mg=0.38 * v * c["edta"] * MG,
@@ -35,7 +35,7 @@ def titration_panel(c, stage, idx, b, prep, manual, retain):
     actual = row["calculated"] if row["origin"] == "SIMULATED" else use
     if fault(c, stage, "stock"):
         actual *= 1.001 if "stock" in c["actions"] else 1.12
-    equivalent = {"total": CACO3, "acid": 1.0, "ca": CA}[b]
+    equivalent = {"total": CACO3, "acid": 1.0, "ca": CA, "cu_tit": CU}[b]
     molar = truth(c, b) / equivalent
     frac = (c["ca"] / CA) / molar if b == "total" and molar else 1.0
     std = nominal * 8 / c["aliquot"]

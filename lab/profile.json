@@ -27,6 +27,7 @@
   "acid": 40,
   "titrant": 100,
   "edta": 10,
+  "cuEdta": 0.125,
   "spike": true,
   "maxRsd": 2,
   "tolerance": 5,

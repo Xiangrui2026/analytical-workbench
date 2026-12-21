@@ -19,6 +19,12 @@ inline QStringList fieldList(const Obj& o, QStringList keys) {
 inline QStringList refCodes(const Obj& p) {
     auto ids = textList(p.value("design").toObject()["refs"].toArray());
     ids << "S13";
+    const auto profile = p.value("config").toObject().value("profile");
+    if ((profile == "copper" || profile == "copper_tit") &&
+        (p.contains("designer") || p.contains("methodStudies")))
+        ids << "S04" << "S07" << "S15";
+    if (p.contains("methodStudies"))
+        ids << "P14" << "P21" << "P22";
     if (p.contains("diagnosis") || !p.value("config").toObject()["actions"].toArray().isEmpty())
         ids << "P26" << "P29" << "P32";
     if (p.contains("benchmark"))

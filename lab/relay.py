@@ -16,6 +16,14 @@ from review import diagnose, graph, impact
 
 def dispatch(req):
     command = req["command"]
+    if command == "auto_design":
+        from design_loop import turn
+
+        return turn(req)
+    if command == "method_experiment":
+        from method_evaluation import experiment
+
+        return experiment(checked(req["config"]), req["methods"], req["n"], req.get("custom"))
     if command == "document":
         return document(req["path"])
     if command == "interpret":
