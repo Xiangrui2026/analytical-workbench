@@ -68,8 +68,8 @@ void Workspace::guard(ui::Fn f) {
 void Workspace::warn(QString text) {
     errorText = text;
     tip(text, true);
-    if (!testing)
-        alert(this, text);
+    if (page == 0 && p.value("designerWork").toObject().contains("messages"))
+        activity->notice("设计未完成", text, "已保留当前步骤。核对设置后，可继续本步。", true);
 }
 void Workspace::frame() {
     auto root = new QWidget;
@@ -153,6 +153,8 @@ void Workspace::frame() {
     upper->addWidget(status);
     upper->addWidget(badge("虚拟实验  ·  SIM", "neutral"));
     content->addWidget(header);
+    activity = new ActivityStrip([this] { guard([this] { go(11); }); });
+    content->addWidget(activity);
     scroll = new QScrollArea;
     scroll->setObjectName("bodyScroll");
     scroll->setWidgetResizable(true);
@@ -209,7 +211,7 @@ void Workspace::flush() {
         save();
 }
 void Workspace::selectProject(QString key) {
-    if (running || lab.busy() || activeReply)
+    if (saving || running || lab.busy() || activeReply)
         return;
     flush();
     p = db.project(key);
@@ -223,6 +225,8 @@ void Workspace::selectProject(QString key) {
     showBrief = false;
     expandedReview = false;
     pauseAtPilot = false;
+    searchOnDesign = false;
+    designSearchTerm.clear();
     render(p.contains("designerWork") ? 0 : qMin(p.value("step").toInt(), reached(p)));
 }
 void Workspace::newProject(QString title) {
@@ -250,6 +254,8 @@ void Workspace::action(QString text, ui::Fn f, bool enabled, QString icon) {
 void Workspace::tip(QString s, bool error) {
     if (!feedback)
         return;
+    if (error && activity)
+        activity->notice("请检查当前操作", s);
     feedback->setText(s.size() > 90 ? s.left(87) + "…" : s);
     feedback->setToolTip(s.toHtmlEscaped());
     feedback->setObjectName(error ? "warnText" : "muted");
@@ -263,7 +269,7 @@ void Workspace::go(int step) {
         render(0);
         return;
     }
-    if (running || lab.busy() || activeReply || step < 0)
+    if (saving || running || lab.busy() || activeReply || step < 0)
         return;
     if (p.contains("basis") && step < 8 && step != 3 && step != 6 && step != 7) {
         tip("例行批次沿用已批准的方案。需要修改时请在方案库新建设计。");
@@ -282,6 +288,7 @@ void Workspace::go(int step) {
 }
 void Workspace::render(int step) {
     flush();
+    activity->clearNotice();
     if (step >= 0)
         page = step;
     if (page < 8 && p.value("step").toInt() != page) {
@@ -372,6 +379,8 @@ void Workspace::draft(QString key, QJsonValue value) {
     if (c.value(key) == value)
         return;
     c[key] = value;
+    if (page == 0 && !manualEditor)
+        activity->clearNotice();
     if (c == p.value("config").toObject()) {
         p.remove("draft");
         p.remove("draftAt");
@@ -421,12 +430,14 @@ void Workspace::remember(QString key, QJsonValue value, QString why) {
     p = next;
 }
 void Workspace::busy(bool value) {
-    const bool lock = value || running;
+    const bool lock = value || running || saving;
+    if (!lock)
+        activity->finish();
     navigation->setEnabled(!lock);
     bar->setEnabled(!lock);
     sheet->setEnabled(!lock);
     backButton->setEnabled(!lock);
-    stopButton->setVisible(lock);
+    stopButton->setVisible(lock && !saving);
     stopButton->setEnabled(true);
     if (running) {
         nextButton->setVisible(true);
@@ -446,6 +457,7 @@ void Workspace::request(QString cmd, Obj extra, std::function<void(Obj)> done) {
         extra["prep"] = p.value("prep");
     bool wasEnabled = nextButton->isEnabled();
     busy(true);
+    localActivity(cmd, extra);
     if (!running)
         tip(cmd == "benchmark" ? "正在运行配对对照，可能需要数十秒…" : "正在处理本地任务…");
     const bool fromModel = cmd == "auto_design" && extra.contains("answer");
@@ -461,9 +473,12 @@ void Workspace::request(QString cmd, Obj extra, std::function<void(Obj)> done) {
                 guard([this, err] { designIssue(err); });
                 return;
             }
-            if (err.contains("已停止"))
+            if (err.contains("已停止")) {
                 tip(err);
-            else
+                if (fromModel)
+                    activity->notice("计算已停止", "已保留本步之前的设计记录。",
+                                     "继续本步会重新请求模型。");
+            } else
                 warn(err);
             return;
         }
@@ -527,6 +542,11 @@ void Workspace::stop() {
     }
 }
 void Workspace::closeEvent(QCloseEvent* event) {
+    if (saving) {
+        event->ignore();
+        tip("报告正在归档，完成后即可关闭。");
+        return;
+    }
     if (running || lab.busy() || activeReply) {
         stop();
         event->ignore();

@@ -46,3 +46,7 @@ T29	Qt · QNetworkRequest	超时和显式跳转策略	https://doc.qt.io/qt-6/qne
 T30	pypdf	本地文本提取依赖和版本	https://pypi.org/project/pypdf/
 T31	DeepSeek · JSON Output	限定结构化响应，保留解析校验和纠错	https://api-docs.deepseek.com/guides/json_mode
 T32	DeepSeek · Thinking Mode	合成样本联调使用非思考模式以减少等待	https://api-docs.deepseek.com/guides/thinking_mode
+S16	GB 12456—2021 · 食品中总酸的测定	第 5、6、14–18 章，试液、空白与酸当量。仅参考原理，模拟体积另设	https://www.fzmq.gov.cn/xjwz/zwgk/zfxxgkzdgz/spypaq/spaqbz/202107/t20210702_4132856.htm
+S17	GB/T 18186—2025 · 酱油质量通则	酱油质量指标与方法开发区分，模拟不判定等级	https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=B7185DDD58F39363E781B6B997658712
+S18	国家卫生健康委员会公报 2025 第3期	GB 12456—2021 第1号修改单发布记录，应用前应核对适用的完整文本	https://www.nhc.gov.cn/bgt/c100270f/202509/819c17abf02c4884818c0f246d62f01b/files/2025%E5%B9%B4%E5%9B%BD%E5%AE%B6%E5%8D%AB%E7%94%9F%E5%81%A5%E5%BA%B7%E5%A7%94%E5%91%98%E4%BC%9A%E5%85%AC%E6%8A%A5%E7%AC%AC3%E6%9C%9F.pdf
+T33	Crossref · Tips and tricks	设计时仅请求 DOI、题名与年份，减少无关字段	https://www.crossref.org/documentation/retrieve-metadata/rest-api/tips-for-using-the-crossref-rest-api/

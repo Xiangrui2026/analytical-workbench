@@ -37,7 +37,7 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
     render(0);
     try {
         auto idle = [&] {
-            require(pump([&] { return !lab.busy() && !running && activeReply.isNull(); }),
+            require(pump([&] { return !lab.busy() && !running && !saving && activeReply.isNull(); }),
                     "operation timed out");
             require(errorText.isEmpty(), errorText);
         };
@@ -333,7 +333,8 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
 bool Workspace::designerTest(const QString& folder, bool capture) {
     testing = true;
     auto idle = [this] {
-        require(pump([this] { return !lab.busy() && !running && activeReply.isNull(); }), "design timeout");
+        require(pump([this] { return !lab.busy() && !running && !saving && activeReply.isNull(); }),
+                "design timeout");
         require(errorText.isEmpty(), errorText);
     };
     auto image = [&](QString key) {
@@ -414,7 +415,7 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
                          "演示自测");
         example.sign();
         example.batch();
-        require(pump([&example] { return !example.lab.busy() && !example.running; }),
+        require(pump([&example] { return !example.lab.busy() && !example.running && !example.saving; }),
                 "example batch timeout");
         require(example.p.contains("file") && example.p.value("summary").toObject().value("ok").toBool(),
                 "example report failed");
@@ -614,7 +615,8 @@ bool Workspace::networkTest(const QString& local) {
     require(approve && !nextButton->isEnabled(), "human gate bypassed");
     approve->click();
     nextButton->click();
-    require(pump([this] { return !lab.busy() && !running; }, 40000), "approval simulator timeout");
+    require(pump([this] { return !lab.busy() && !running && !saving; }, 40000),
+            "approval simulator timeout");
     require(reached(p) == 7 && db.plan(planId(p)).contains("designer") &&
                 p.value("runs").toArray().size() == 3 &&
                 QFileInfo(p.value("file").toString()).size() > 5000,
@@ -652,8 +654,109 @@ bool Workspace::networkTest(const QString& local) {
     require(consent && !nextButton->isEnabled(), "autonomous review gate");
     consent->click();
     nextButton->click();
-    require(pump([this] { return !lab.busy() && !running; }, 45000), "panel simulator timeout");
+    require(pump([this] { return !lab.busy() && !running && !saving; }, 45000), "panel simulator timeout");
     require(reached(p) == 7 && p.value("summary").toObject()["ok"].toBool(), "approved panel batch");
+    for (bool found : {true, false}) {
+        newProject("组合方法测试");
+        draft("task", "准确测定一瓶酱油中的氨基酸含量和总酸含量");
+        draft("sample", "private-sample-id");
+        draft("matrix", "酱油");
+        auto old = pending;
+        old["state"] =
+            Obj{{"stage", "propose"}, {"version", "cp-designer/3"}, {"inputHash", hashOf(cfg())}};
+        old["issue"] = "请仅返回一个 JSON 对象。";
+        remember("designerWork", old, "旧版提案");
+        render(0);
+        require(nextButton->text().contains("新版"), "use the new contract for 0.6");
+        testSearchUrl = local + (found ? "/DesignWorks" : "/Unreachable");
+        auto search = sheet->findChild<QCheckBox*>("searchOnDesign");
+        require(search && !search->isChecked(), "search opt-in");
+        search->click();
+        require(designSearchTerm.contains("soy sauce") && !designSearchTerm.contains("water"),
+                "missing terms");
+        auto matrix = sheet->findChild<QLineEdit*>("matrix");
+        matrix->setText("酱油，测定铜");
+        require(designSearchTerm.contains("copper"), "matrix search refresh");
+        matrix->setText("酱油");
+        require(!designSearchTerm.contains("copper"), "stale search terms");
+        render(0);
+        require(nextButton->text().contains("新版"), "legacy restart lost");
+        drive();
+        auto designer = p.value("designer").toObject();
+        auto searchRecord = designer["retrieval"].toObject();
+        require(reached(p) == 5 && !nextButton->isEnabled() && !p.contains("approval") &&
+                    cfg().value("profile") == "composed",
+                "legacy recipe stopped: " + p.value("designerWork").toObject()["issue"].toString() +
+                    errorText);
+        require(designer["requests"].toArray().size() == 3 && !json(p).contains(token.toUtf8()),
+                "composed design requests");
+        require(searchRecord["items"].toArray().size() == int(found) &&
+                    p.value("sources").toArray().size() == int(found),
+                "literature fallback");
+        require(found || searchRecord["note"].toString().contains("直接设计"), "no fallback disclosure");
+        require(cfg()["dilution"] == 16 && cfg()["aliquot"] == 3, "AI must control both assays");
+    }
+    // A real wait, HTTP failure and two unusable replies at selection. The
+    // calculation must survive all three and the proposal must run only once.
+    resize(1024, 660);
+    newProject("进度与恢复演练");
+    draft("task", "准确测定一瓶酱油中的氨基酸含量和总酸含量");
+    draft("matrix", "酱油");
+    render(0);
+    endpoint = local + "/interrupted";
+    auto capture = [this](const QString& name) {
+        const auto dir = qEnvironmentVariable("CHEMPILOT_TEST_PREVIEWS");
+        if (!dir.isEmpty()) {
+            QApplication::processEvents();
+            auto path = dir + "/" + name + ".png";
+            require(!QFileInfo::exists(path) && grab().save(path), "cannot save progress preview");
+        }
+    };
+    nextButton->click();
+    auto currentStep = [this] {
+        return p.value("designerWork").toObject()["state"].toObject()["stage"].toString();
+    };
+    require(pump([&] { return activeReply && currentStep() == "select"; }, 12000), "selection missing");
+    auto track = activity->findChild<QProgressBar*>("stageTrack");
+    auto elapsed = activity->findChild<QLabel*>("activityClock");
+    require(activity->isVisible() && activity->active() && track && track->value() == 2 &&
+                track->maximum() == 5 && elapsed && stopButton->isVisible() && stopButton->isEnabled() &&
+                !nextButton->isEnabled(),
+            "active stage and stop control");
+    auto time = elapsed->text();
+    auto anchor = activity->geometry().top();
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    require(pump([&] { return elapsed->text() != time; }, 1350) && activity->geometry().top() == anchor,
+            "elapsed timer or pinned progress");
+    capture("progress");
+    idle();
+    auto warning = [this] { return activity->findChild<QLabel*>("activityDetail")->text(); };
+    require(currentStep() == "select" && !activity->active() && activity->isVisible() &&
+                warning().contains("503") && !warning().contains(token) && nextButton->isEnabled() &&
+                !stopButton->isVisible() && !json(p).contains(token.toUtf8()),
+            "recoverable network error");
+    go(11);
+    go(0);
+    require(activity->isVisible() && warning().contains("503"), "lost retry on return");
+    capture("service-error");
+    drive();
+    auto work = p.value("designerWork").toObject();
+    require(currentStep() == "select" && work.contains("issue") && !work.contains("serviceIssue") &&
+                warning().contains("JSON") && activity->isVisible() && nextButton->text().contains("重试"),
+            "invalid response guidance");
+    capture("format-error");
+    drive();
+    require(page == 5 && !activity->isVisible() && !p.contains("approval") && !p.contains("designerWork"),
+            "recovered without replaying completed work");
+    newProject("取消演练");
+    endpoint = local + "/cancel";
+    nextButton->click();
+    require(pump([&] { return !activeReply.isNull(); }, 12000), "no cancel request");
+    stopButton->click();
+    idle();
+    require(!activity->active() && warning().contains("取消") && nextButton->isEnabled() &&
+                p.value("designerWork").toObject()["cancelled"].toBool() && !p.contains("designer"),
+            "stop must preserve the checkpoint");
     endpoint = local + "/fail";
     modelChat(Arr{Obj{{"role", "user"}, {"content", "fail"}}}, [](QString) {});
     idle();
@@ -676,7 +779,7 @@ bool Workspace::reviewExample(const QString& folder, QString key) {
     QApplication::processEvents();
     require(grab().save(folder + "/01-brief.png"), "brief preview");
     beginDesign(external);
-    require(pump([this] { return !lab.busy() && activeReply.isNull() && !running; }, 420000),
+    require(pump([this] { return !lab.busy() && activeReply.isNull() && !running && !saving; }, 420000),
             "design timeout");
     token.clear();
     auto checkpoint = p.value("designerWork").toObject();
@@ -717,5 +820,116 @@ bool Workspace::reviewPreview(const QString& folder) {
     qInfo() << "REVIEW OK" << design.value("requests").toArray().size() << "accepted requests,"
             << design.value("repairs").toArray().size() << "repairs," << design.value("round").toInt()
             << "rounds";
+    return true;
+}
+
+bool Workspace::assayExample(const QString& folder, bool runTest) {
+    testing = true;
+    newProject("酱油 · 分路测定模拟");
+    draft("task", "准确测定一瓶酱油中的氨基酸含量和总酸含量");
+    draft("matrix", "酱油");
+    draft("sample", "SIM-007");
+    resize(1280, 850);
+    auto idle = [this] {
+        require(pump([this] { return !lab.busy() && activeReply.isNull() && !running && !saving; }),
+                "assay timeout");
+        require(errorText.isEmpty(), errorText);
+    };
+    auto capture = [&](QString name) {
+        QApplication::processEvents();
+        require(grab().save(folder + "/" + name + ".png"), "capture assay");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "horizontal overflow " + name);
+    };
+    render(0);
+    capture("01-brief");
+    sheet->findChild<QPushButton*>("offlineDesign")->click();
+    idle();
+    require(page == 5 && reached(p) == 5 && !nextButton->isEnabled() && !p.contains("approval") &&
+                !p.contains("runs"),
+            "assay review gate");
+    require(p.value("designer").toObject()["requests"].toArray().isEmpty(), "offline must not request API");
+    capture("02-review");
+    require(report::sop(p, folder + "/SOP-review.pdf"), "assay SOP");
+    resize(1050, 700);
+    capture("03-compact");
+    if (!runTest)
+        return true;
+    resize(1280, 850);
+    for (int i : {1, 2, 3, 4, 5}) {
+        render(i);
+        QApplication::processEvents();
+    }
+    sheet->findChild<QCheckBox*>("approve")->click();
+    nextButton->click();
+    idle();
+    require(page == 7 && p.value("summary").toObject()["ok"].toBool(), "assay batch");
+    capture("04-report");
+    const auto id = planId(p);
+    go(14);
+    auto n = sheet->findChild<QDoubleSpinBox*>("repeats");
+    auto conc = sheet->findChild<QDoubleSpinBox*>("input_x1");
+    require(n && conc, "missing custom measurand");
+    n->setValue(2);
+    conc->setValue(35);
+    sheet->findChild<QCheckBox*>("scopeCheck")->click();
+    sheet->findChild<QCheckBox*>("runNow")->click();
+    nextButton->click();
+    idle();
+    require(planId(p) == id && !p.contains("designer") && page == 7 &&
+                p.value("summary").toObject()["ok"].toBool() && p["runs"].toArray().size() == 2,
+            "assay reuse");
+    db.checkRoutine(p);
+    go(14);
+    sheet->findChild<QComboBox*>("executionMode")->setCurrentIndex(1);
+    sheet->findChild<QDoubleSpinBox*>("repeats")->setValue(2);
+    sheet->findChild<QCheckBox*>("scopeCheck")->click();
+    nextButton->click();
+    idle();
+    require(entryTable && page == 3 && planId(p) == id && cfg()["prepMode"] == "manual",
+            "assay manual preparation");
+    auto rows = p["design"].toObject()["rows"].toArray();
+    for (int i = 0; i < rows.size(); ++i) {
+        auto r = rows.at(i).toObject();
+        int col = 2;
+        for (auto k : {"transfer", "final", "target"})
+            entryTable->item(i, col++)->setText(asText(r[k]));
+    }
+    nextButton->click();
+    idle();
+    if (page == 3) {
+        nextButton->click();
+        idle();
+    }
+    for (int i = 0; i < 2; ++i) {
+        require(page == 6 && entryTable && entryTable->rowCount() == 71, "assay manual form");
+        double net = 15. * cfg()["aliquot"].toDouble() / 9.;
+        double sample = 8. / cfg()["dilution"].toDouble();
+        const QList<QList<double>> values = {
+            {0, .1, .25}, {.5, .75, 1}, {sample, .45, sample + .15}, {0, 0}};
+        for (int row = 0; row < 71; ++row) {
+            const auto v = row < 68 ? values[row % 4]
+                                    : QList<double>{0.,
+                                                    (row == 68   ? net
+                                                     : row == 69 ? 8.
+                                                                 : net + 2) +
+                                                        .01,
+                                                    .01};
+            for (int col = 0; col < v.size(); ++col)
+                entryTable->item(row, col + 2)->setText(QString::number(v[col], 'g', 12));
+        }
+        nextButton->click();
+        idle();
+    }
+    require(page == 7 && p["origin"] == "MIXED_UNVERIFIED" && p["summary"].toObject()["ok"].toBool(),
+            "complete manual run");
+    auto savedFile = p["file"].toString();
+    // An existing regular file cannot act as the parent of an export directory.
+    finishReport(folder + "/SOP-review.pdf/invalid");
+    require(saving && activity->active() && !stopButton->isVisible() && !nextButton->isEnabled(),
+            "export must keep the UI active, without allowing a partial archive");
+    require(pump([this] { return !saving; }) && !activity->active() && activity->isVisible() &&
+                errorText.contains("报告写入失败") && p["file"] == savedFile &&
+                QFileInfo::exists(savedFile),
+            "failed save-as must preserve the previous archive");
     return true;
 }

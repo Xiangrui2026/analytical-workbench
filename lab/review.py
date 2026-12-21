@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import math
 
+import assays
 from instruments import fault, stream
-from protocol import ACTIONS, LABEL, TIT, channels
+from protocol import ACTIONS, LABEL, TIT, channels, label
 
 HYPOTHESES = dict(
     stock="共享标液偏差",
@@ -164,7 +165,7 @@ def diagnose(c, runs, policy="adaptive", shift=False):
         proposal["label"] = "核查重复性、体积与原始记录，需人工复核"
     return proposal | dict(
         evidence=evidence,
-        affected=[LABEL[k] for k in sorted(affected)],
+        affected=[label(c, k) for k in sorted(affected)],
         cost=c["budget"] - proposal["remaining"],
         policy=policy,
     )
@@ -174,9 +175,14 @@ def graph(c):
     # Directed dependencies used for impact tracing and the review display.
     edges = []
     for b in channels(c):
-        input_label = ("NaOH" if b == "acid" else "EDTA") if b in TIT else LABEL[b] + " 工作液"
-        node = LABEL[b]
-        device = "滴定仪" if b in TIT else "UV-Vis"
+        node = label(c, b)
+        if c["profile"] == assays.PROFILE:
+            tit = assays.targets(c)[b]["kind"] == "titration"
+            input_label = "NaOH" if tit else node + " 混标"
+            device = "电位滴定仪" if tit else "外标响应"
+        else:
+            input_label = ("NaOH" if b == "acid" else "EDTA") if b in TIT else LABEL[b] + " 工作液"
+            device = "滴定仪" if b in TIT else "UV-Vis"
         edges.extend(
             [
                 ["样品", node + " 分样"],

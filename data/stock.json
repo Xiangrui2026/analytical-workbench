@@ -86,5 +86,18 @@
     "name": "独立核查与加标包 · NaOH",
     "qty": 3000,
     "unit": "份"
+  },
+  {
+    "sku": "curveMix",
+    "name": "独立通道混合标准母液 · 虚拟",
+    "qty": 3000,
+    "unit": "mL",
+    "strength": "500 % FS"
+  },
+  {
+    "sku": "curveRef",
+    "name": "独立核查与加标标准 · 虚拟",
+    "qty": 3000,
+    "unit": "份"
   }
 ]

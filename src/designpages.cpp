@@ -164,7 +164,7 @@ void Workspace::importDoc() {
 void Workspace::designPage() {
     auto c = cfg(), design = p.value("design").toObject();
     auto profile = c.value("profile").toString();
-    const auto& method = catalog::get(profile);
+    const auto method = catalog::resolve(c);
     bool ok = design.value("ok").toBool(), dirty = p.contains("draft");
     auto items = design.value("routes").toArray();
     auto summary =
@@ -195,6 +195,14 @@ void Workspace::designPage() {
     if (p.contains("aiReview")) {
         auto ai = card(body, "已采纳的设计备注", "由人确认，不能改变仪器命令或数值。");
         ai->addWidget(label(p.value("aiReview").toObject()["answer"].toString()));
+    }
+    if (profile == "composed") {
+        designRecord(p.value("designer").toObject());
+        if (!dirty)
+            action("查看仿真与复核", [this] { go(2); });
+        else
+            action("返回需求", [this] { go(0); });
+        return;
     }
     comparisonCard();
     auto amounts = card(body, "预期组成与分档阈值",
@@ -261,6 +269,18 @@ void Workspace::designPage() {
 void Workspace::simulationPage() {
     auto c = cfg();
     auto profile = c.value("profile").toString();
+    if (profile == "composed") {
+        auto head =
+            card(body, "分路模拟", "以下读数只用于数值可行性评价。各项假设和适用条件见已生成的 SOP。");
+        for (auto constraint : p.value("design").toObject()["constraints"].toArray()) {
+            auto row = constraint.toObject();
+            head->addWidget(
+                label(asText(row.value("name")) + "    " + asText(row.value("detail")), "muted"));
+        }
+        analysisCard(p.value("forecast").toObject(), "条件预测");
+        action("查看配液记录", [this] { go(3); });
+        return;
+    }
     auto block = card(body, "模拟条件",
                       "理想档保留有限步长与读出分辨率。高精度和压力档加入随机误差，所有参数均为仿真假设。");
     addInputs(block, {field("误差情景", choice("scenario", {"理想基准", "高精度模拟", "压力测试"},

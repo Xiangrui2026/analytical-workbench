@@ -143,6 +143,15 @@ def compare_tables(path, d):
     for _, runs, _ in stages(d):
         for r in runs:
             for record in r["raw"].values():
+                for part in record.get("components", []):
+                    expected_rows += (
+                        len(part["points"])
+                        + 1
+                        + sum(
+                            role in part["signals"]
+                            for role in ("sample", "reference", "spike", "negative", "end")
+                        )
+                    )
                 expected_rows += sum(len(record.get(k, [])) for k in ("scan", "points", "standards"))
                 expected_rows += sum(
                     isinstance(record.get(k), list) for k in ("sample", "ref", "spike", "end")

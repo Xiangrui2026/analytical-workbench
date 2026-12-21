@@ -44,6 +44,22 @@ def main(executable, mode="--showcase"):
             env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1"),
         )
         reports = list(root.glob("reports/*/*/SHA256SUMS"))
+        if mode == "--assay-test":
+            if len(reports) != 3:
+                raise ValueError("Missing composed exports")
+            data = [verify(f.parent, True) for f in reports]
+            if not all(d["config"]["profile"] == "composed" and d["summary"]["ok"] for d in data):
+                raise ValueError("Composed report incomplete")
+            routine = next(d for d in data if "basis" in d and d["config"]["prepMode"] == "auto")
+            manual = next(d for d in data if d["config"]["prepMode"] == "manual")
+            if len(manual["runs"]) != 2 or any("manualInput" not in v for v in manual["runs"]):
+                raise ValueError("Missing composed manual inputs")
+            primary = next(d for d in data if "basis" not in d)
+            if routine["basis"]["hash"] != primary["approval"]["hash"] or routine["config"]["x1"] != 35:
+                raise ValueError("Approved method changed during reuse")
+            if not {"P33", "S16"} <= {r["id"] for r in primary["bibliography"]}:
+                raise ValueError("Assay references")
+            return
         if mode == "--design-test":
             return check_routes(reports)
         if len(reports) != 3:

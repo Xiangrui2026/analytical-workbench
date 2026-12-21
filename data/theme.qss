@@ -76,3 +76,12 @@ QProgressBar{background:#e2edf1;color:#205b66; border:0;border-radius:5px;min-he
 QProgressBar::chunk{border-radius:5px;background:#0da38d;}
 QToolTip{background:#102b42;color:white;border-radius:6px;border:0;padding:6px;}
 QSplitter::handle {background:#e3ebf1;}
+
+QFrame#taskActivity {background:#f0fbf8;border:none;border-bottom:1px solid #c1e3df;}
+QFrame#taskNotice {background:#fff6e9;border:none;border-bottom:1px solid #f1d3ac;}
+QLabel#activityTitle {font-size:16px;font-weight:700;color:#123e46;}
+QLabel#activityDetail {font-size:13px;color:#416570;}
+QLabel#activityClock {font-size:14px;color:#08776c;font-weight:600;}
+QFrame#taskNotice QLabel#activityTitle {color:#893e15;}
+QFrame#taskNotice QLabel#activityDetail {color:#75472a;}
+QFrame#taskNotice QPushButton {padding:4px 10px;font-size:13px;}

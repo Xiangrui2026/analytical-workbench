@@ -94,6 +94,9 @@ def expected_time(c, observed):
     # Serialized virtual schedule. No claim about manual labor or a real robot.
     seconds = 0.0
     for key, channel in observed["raw"].items():
+        if "seconds" in channel:
+            seconds += channel["seconds"]
+            continue
         if key in UV:
             mixing = 8 * c["mixSec"]
             if "lag" in c["actions"]:

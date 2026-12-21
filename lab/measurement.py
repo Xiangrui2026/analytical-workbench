@@ -5,9 +5,24 @@ from __future__ import annotations
 from math import sqrt
 from statistics import fmean, stdev
 
+import assay_readings
+import assays
 from instruments import fault, manual_titration, noise_scale, optics, prepare, stream, titrate
 from optics import manual_optics
-from protocol import CA, CACO3, CU, LABEL, MG, TIT, UNITS, UV, channels, plan, truth
+from protocol import (
+    CA,
+    CACO3,
+    CU,
+    LABEL,
+    MG,
+    TIT,
+    UV,
+    channels,
+    plan,
+    truth,
+    unit,
+)
+from protocol import label as channel_name
 from sample_path import processed, transfer
 
 
@@ -18,6 +33,8 @@ def challenge(c, stage, index):
     """
     if stage != "verify":
         return c
+    if c["profile"] == assays.PROFILE:
+        return assay_readings.challenge(c, index)
     frac = (0.16, 0.39, 0.72)[index]
     v = (3.5, 7.1, 12.8)[index] / c["aliquot"]
     return c | dict(
@@ -112,7 +129,7 @@ def run(c, stage, index, prep, manual=None, retain=True):
             dict(
                 branch=b,
                 kind=kind,
-                name=LABEL[b] + " · " + label,
+                name=channel_name(c, b) + " · " + label,
                 value=value,
                 criterion=criterion,
                 ok=bool(ok),
@@ -120,7 +137,7 @@ def run(c, stage, index, prep, manual=None, retain=True):
         )
 
     def emit(b, value):
-        item = dict(id=b, name=LABEL[b], value=value, unit=UNITS[b])
+        item = dict(id=b, name=channel_name(c, b), value=value, unit=unit(c, b))
         if stage in ("verify", "forecast"):
             target = truth(level, b)
             item["assigned"] = target
@@ -137,7 +154,10 @@ def run(c, stage, index, prep, manual=None, retain=True):
                     )
         observations.append(item)
 
-    for b in channels(c):
+    composed = c["profile"] == assays.PROFILE
+    if composed:
+        raw, traces = assay_readings.observe(level, stage, index, prep, manual, check, emit)
+    for b in () if composed else channels(c):
         process = transfer(c, stage, index, b) if (not hand_uv if b in UV else manual is None) else None
         if b in UV:
             data = (
@@ -210,8 +230,9 @@ def run(c, stage, index, prep, manual=None, retain=True):
         value = (total / CACO3 - ca / CA) * MG if total is not None and ca is not None else None
         emit("mg", value)
         check("mg", "difference", "差量 / mg/L", value, "> 0.1", value is not None and value > 0.1)
-    traces = []
-    for b, data in raw.items():
+    if not composed:
+        traces = []
+    for b, data in () if composed else raw.items():
         if b in UV:
             if data.get("scan"):
                 traces.append(
@@ -272,7 +293,7 @@ def summarize(c, runs):
     for b in list(channels(c)) + (["mg"] if "total" in channels(c) else []):
         items = [next(o for o in r["observations"] if o["id"] == b) for r in runs]
         series = [o["value"] for o in items]
-        common = dict(id=b, name=LABEL[b], unit=UNITS[b], n=n)
+        common = dict(id=b, name=channel_name(c, b), unit=unit(c, b), n=n)
         if None in series:
             stats.append(
                 common | dict(mean=None, qual="无法判定", band="缺失", decision="复核", series=series)
@@ -291,7 +312,7 @@ def summarize(c, runs):
             q = dict(
                 branch=b,
                 kind="rsd",
-                name=LABEL[b] + " · 平行 RSD / %",
+                name=channel_name(c, b) + " · 平行 RSD / %",
                 value=rsd,
                 criterion=f"≤ {c['maxRsd']:g}",
                 ok=rsd is not None and rsd <= c["maxRsd"],
@@ -303,7 +324,7 @@ def summarize(c, runs):
         # shared across repeats and never divided by sqrt(n).
         rel_shared = {"ideal": 0, "precision": 0.001, "stress": 0.005}[c["scenario"]]
         u = sqrt((sd or 0) ** 2 / n + (mean * rel_shared) ** 2) if n > 1 else None
-        high = c["threshold"] if b == channels(c)[0] else None
+        high = c["threshold"] if c["profile"] != assays.PROFILE and b == channels(c)[0] else None
         guard = max(c["guard"], 2 * u if u is not None else 0.0)
         decision = "未设阈值"
         if high is not None:

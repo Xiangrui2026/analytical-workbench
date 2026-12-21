@@ -6,6 +6,7 @@ blank and recovery are numerical simulations. No chemical conversion is inferred
 
 from __future__ import annotations
 
+import assays
 from protocol import LABEL, UV, channels
 from simulation import noise_scale, stream
 
@@ -26,7 +27,7 @@ DESCRIPTIONS = {
 
 
 def defaults(profile):
-    targets = channels({"profile": profile})
+    targets = () if profile == assays.PROFILE else channels({"profile": profile})
     details = []
     if "fe" in targets:
         details.append("Fe(III) 单独分样，核查价态与原色，避免改变价态的处理。")
@@ -49,6 +50,8 @@ def defaults(profile):
 
 
 def portions(c):
+    if c["profile"] == assays.PROFILE:
+        return list(assays.portions(c))
     records = []
     for b in channels(c):
         optical = b in UV
@@ -75,12 +78,19 @@ def path(c, proposal, chosen):
     steps = defaults(c["profile"])
     steps.update(workflow)
     if chosen.get("pretreatment"):
-        steps["pretreatment"] = chosen["pretreatment"]
+        steps["pretreatment"] = (
+            steps["pretreatment"] + " " if c["profile"] == assays.PROFILE else ""
+        ) + chosen["pretreatment"]
     if not c["spike"]:
         steps["quality"] = "同程空白和独立核查。本情景不做加标，不能据此判断加标回收。"
     allocation = portions(c)
     lines = []
     for r in allocation:
+        if c["profile"] == assays.PROFILE and assays.targets(c)[r["channel"]]["kind"] == "titration":
+            lines.append(
+                f"{r['label']} {r['sourceMl']:g} mL × {r['copies']} 份，补至 {r['workingMl']:g} mL 后整份滴定，按原样体积回算"
+            )
+            continue
         dilution = (
             f"定容至 {r['workingMl']:g} mL，回算 ×{r['dilution']:g}"
             if r["dilution"] != 1
@@ -98,7 +108,9 @@ def path(c, proposal, chosen):
         allocation=allocation_text,
         authored=list(workflow),
         version="cp-sample/1",
-        limits="模拟分样、转移损失、过程空白和稀释。分离、消解、形态转化等化学处理仅为方案假设，未模拟其机理。",
+        limits=assays.MODEL
+        if c["profile"] == assays.PROFILE
+        else "模拟分样、转移损失、过程空白和稀释。分离、消解、形态转化等化学处理仅为方案假设，未模拟其机理。",
     )
 
 

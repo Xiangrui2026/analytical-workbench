@@ -352,6 +352,17 @@
     "level": "摘要及附件抽检"
   },
   {
+    "id": "P33",
+    "title": "The Effect of Transglutaminase and Protease A2SD on Sensory Characters and Physical–Chemical Properties of Soy Sauce",
+    "year": "2026",
+    "doi": "10.3390/foods15040706",
+    "url": "https://doi.org/10.3390/foods15040706",
+    "kind": "原始研究",
+    "use": "§2.6 前处理、表2组分名与分项回算",
+    "limit": "处理样品的组成和外标响应不可外推给未知酱油",
+    "level": "正文 §2.6、表 1–2"
+  },
+  {
     "id": "G01",
     "title": "User's guide to PHREEQC, a computer program for speciation, reaction-path, advective-transport, and inverse geochemical calculations",
     "year": "1995",

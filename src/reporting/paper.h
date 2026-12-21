@@ -16,12 +16,13 @@ inline void require(bool ok, QString what) {
         throw std::runtime_error(what.toStdString());
 }
 class Paper {
+    const QFont baseFont;
     QPdfWriter writer;
     QPainter painter;
     int page = 0, x = 80, y = 0, w = 0, h = 0;
     QString shortId, origin;
     void font(int size, bool bold = false) {
-        auto f = qApp->font();
+        auto f = baseFont;
         f.setPixelSize(size);
         f.setWeight(bold ? QFont::DemiBold : QFont::Normal);
         painter.setFont(f);
@@ -32,8 +33,8 @@ class Paper {
     }
 
 public:
-    Paper(QIODevice* target, const Obj& p, QString title)
-        : writer(target), shortId(p.value("id").toString().left(8)) {
+    Paper(QIODevice* target, const Obj& p, QString title, const QFont& fontTemplate)
+        : baseFont(fontTemplate), writer(target), shortId(p.value("id").toString().left(8)) {
         origin = provenance(p) == "SIMULATED" ? "模拟研究记录  /  SIMULATED"
                                               : "含人工录入  /  MIXED · UNVERIFIED";
         writer.setPageSize(QPageSize(QPageSize::A4));

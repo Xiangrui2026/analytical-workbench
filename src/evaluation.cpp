@@ -11,7 +11,7 @@ void Workspace::evaluationCard() {
     auto anchor = label("本次研究对照", "heading");
     anchor->setObjectName("methodEvaluation");
     panel->addWidget(anchor);
-    const auto profile = catalog::get(cfg().value("profile").toString());
+    const auto profile = catalog::resolve(cfg());
     QList<QPair<QString, QCheckBox*>> boxes;
     auto add = [&](QString id, QString title, bool enabled) {
         auto box = new QCheckBox(title.left(32));
@@ -32,7 +32,7 @@ void Workspace::evaluationCard() {
         add("log", "RGB 表观吸光度", true);
         add("visual", "目视色阶分档", false);
     }
-    if (profile.hasTitration()) {
+    if (profile.id != "composed" && profile.hasTitration()) {
         add("adaptive", "自适应滴定", false);
         add("fixed", "固定步长滴定", true);
         add("continuous", "恒速滴定", false);

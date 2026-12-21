@@ -37,7 +37,7 @@ void procedure(Paper& out, const Obj& p) {
                     " " + asText(r.value("unit"));
     }
     out.para(lots.join("      "), 18, sub);
-    if (c.value("uvMode") == "manual" && catalog::get(c.value("profile").toString()).hasOptics())
+    if (c.value("uvMode") == "manual" && catalog::resolve(c).hasOptics())
         out.para("光度数据为人工输入，未生成合成光谱。", 18, sub);
     out.heading("分样与操作规程");
     int index = 0;
@@ -91,14 +91,15 @@ void describe(Paper& out, const Obj& p) {
     out.para("样品 " + asText(c.value("sample")) + "      版本 v" + asText(p.value("version")) +
                  "      操作人 " + asText(c.value("operator")) + "      基质 " + asText(c.value("matrix")),
              20, sub);
+    auto method = catalog::resolve(c);
     out.para("配液 " + QString(c.value("prepMode") == "manual" ? "人工录入" : "自动模拟") + "    滴定 " +
-                 (!catalog::get(c.value("profile").toString()).hasTitration() ? "不适用"
-                  : c.value("titMode") == "manual"                            ? "人工录入"
-                                                                              : "自动模拟") +
-                 "    光度 " +
-                 (!catalog::get(c.value("profile").toString()).hasOptics() ? "不适用"
-                  : c.value("uvMode") == "manual"                          ? "人工录入"
-                                                                           : "自动模拟") +
+                 (!catalog::resolve(c).hasTitration() ? "不适用"
+                  : c.value("titMode") == "manual"    ? "人工录入"
+                                                      : "自动模拟") +
+                 (method.id == "composed" ? "    外标 " : "    光度 ") +
+                 (!method.hasOptics() && !method.channels.contains("curve") ? "不适用"
+                  : c.value("uvMode") == "manual"                           ? "人工录入"
+                                                                            : "自动模拟") +
                  "    误差档 " + asText(c.value("scenario")) + "    随机种子 " +
                  QString::number(c.value("seed").toInt()),
              19, sub);
@@ -249,7 +250,18 @@ void results(Paper& out, const Obj& p) {
     for (auto k : raw.keys()) {
         out.space(522);
         auto r = raw[k].toObject();
-        if (r.contains("scan")) {
+        if (r.value("kind") == "curve") {
+            out.para(asText(r.value("name")) + "    分项外标 · " + asText(r.value("unit")), 20, sub);
+            QList<QStringList> parts;
+            for (auto val : r.value("components").toArray()) {
+                const auto t = val.toObject();
+                parts << fieldList(t, {"name", "value", "r2", "refPct", "recPct"});
+            }
+            out.table({"项目", "回算浓度", "R²", "核查 %", "回收 %"}, parts, {23, 22, 17, 19, 19});
+            out.para("本次分项合计    " + num(r.value("value")) + " " + asText(r.value("unit")) +
+                         "    各平行、标准与原始响应见数据附件。",
+                     18, sub);
+        } else if (r.contains("scan")) {
             if (r.value("origin") == "MANUAL_UNVERIFIED") {
                 out.chart(k.toUpper() + "    人工输入标准曲线  R² = " + num(r.value("r2")),
                           r.value("points").toArray(), "浓度 mg/L", "吸光度");
@@ -266,8 +278,13 @@ void results(Paper& out, const Obj& p) {
             out.para("标准残差    " + textList(r.value("residuals").toArray()).join("   "), 17, sub);
         } else {
             auto reading = r.value("raw").toArray().at(0).toObject();
-            out.chart(k.toUpper() + "     " + asText(reading.value("origin")),
-                      reading.value("trace").toArray(), "体积 mL", k == "acid" ? "pH" : "pM");
+            if (r.contains("endpoint"))
+                out.para(asText(r.value("name")) + "    pH " + num(r["endpoint"]) +
+                             " · 仅计算体积与当量，未模拟滴定曲线。",
+                         19, sub);
+            else if (!reading.value("trace").toArray().isEmpty())
+                out.chart(k.toUpper() + "     " + asText(reading.value("origin")),
+                          reading.value("trace").toArray(), "体积 mL", k == "acid" ? "pH" : "pM");
             if (reading.contains("crossing")) {
                 auto fit = reading.value("balance").toObject();
                 QString line = "阈值穿越 " + num(reading.value("crossing")) + " mL";
@@ -330,17 +347,18 @@ QStringList steps(const Obj& p) {
                  asText(c.value("matrix")));
     if (c.value("prepMode") == "manual")
         list.prepend("人工配液记录　核对工作液表，填写实际移取、定容及标定值。");
-    if (c.value("titMode") != "manual" && catalog::get(c.value("profile").toString()).hasTitration())
+    if (c.value("profile") != "composed" && c.value("titMode") != "manual" &&
+        catalog::resolve(c).hasTitration())
         list.append("滴定策略 " + asText(c.value("controller")) + "，最大步长 " + num(c.value("step")) +
                     " mL，等待 " + num(c.value("mixSec")) + " s。每个循环上限 20 mL。");
     return list;
 }
-bool sop(const Obj& p, const QString& file) {
+static bool writeSop(const Obj& p, const QString& file, const QFont& font) {
     QSaveFile dev(file);
     if (!dev.open(QIODevice::WriteOnly))
         return false;
     {
-        Paper out(&dev, p, "ChemPilot 实验操作规程");
+        Paper out(&dev, p, "ChemPilot 实验操作规程", font);
         out.para("操作规程   /   SOP", 19, green, true);
         describe(out, p);
         procedure(out, p);
@@ -348,13 +366,16 @@ bool sop(const Obj& p, const QString& file) {
     }
     return dev.commit();
 }
-void writeDocuments(const Obj& p, const Arr& evidence, const QDir& path) {
-    require(sop(p, path.filePath("SOP.pdf")), "操作规程写入失败。");
+bool sop(const Obj& p, const QString& file) {
+    return writeSop(p, file, QApplication::font());
+}
+void writeDocuments(const Obj& p, const Arr& evidence, const QDir& path, const QFont& font) {
+    require(writeSop(p, path.filePath("SOP.pdf"), font), "操作规程写入失败。");
     auto file = path.filePath("ChemPilot.pdf");
     QSaveFile dev(file);
     require(dev.open(QIODevice::WriteOnly), "PDF 文件被占用或无法写入。");
     {
-        Paper out(&dev, p, "ChemPilot · " + title(p));
+        Paper out(&dev, p, "ChemPilot · " + title(p), font);
         describe(out, p);
         results(out, p);
         out.newPage();

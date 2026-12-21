@@ -10,7 +10,7 @@ from design_contract import require
 from instruments import prepare
 from measurement import run
 from planner import expected_time
-from protocol import LABEL, UNITS, UV, channels, checked, plan, truth
+from protocol import LABEL, UNITS, UV, channels, checked, label, plan, truth, unit
 
 
 def seeds(c, n, purpose="evaluation"):
@@ -89,9 +89,11 @@ def evaluate(c, streams):
                 for q in t["qc"]
                 if q["branch"] == key and q["kind"] == "recPct" and q["value"] is not None
             ]
-            m.update(id=key, name=LABEL[key], unit=UNITS[key], recovery=st.fmean(rec) if rec else None)
+            m.update(
+                id=key, name=label(c, key), unit=unit(c, key), recovery=st.fmean(rec) if rec else None
+            )
             if len(values) != len(streams) or m["rsd"] is None or m["rsd"] > c["maxRsd"]:
-                errors.append(LABEL[key] + " 重复性不足")
+                errors.append(label(c, key) + " 重复性不足")
             out["stats"].append(m)
         if out["worst"] > c["tolerance"]:
             errors.append("最大相对偏差超过设定容差")

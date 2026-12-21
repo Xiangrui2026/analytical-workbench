@@ -2,8 +2,9 @@
 #include "domain/project.h"
 
 #include <QDir>
+#include <QFont>
 namespace report {
-void writeDocuments(const Obj& p, const Arr& evidence, const QDir& path);
+void writeDocuments(const Obj& p, const Arr& evidence, const QDir& path, const QFont& font);
 inline QStringList textList(Arr a) {
     QStringList l;
     for (auto v : a)
@@ -18,12 +19,13 @@ inline QStringList fieldList(const Obj& o, QStringList keys) {
 }
 inline QStringList refCodes(const Obj& p) {
     auto ids = textList(p.value("design").toObject()["refs"].toArray());
-    ids << "S13";
     const auto profile = p.value("config").toObject().value("profile");
+    if (profile != "composed")
+        ids << "S13";
     if ((profile == "copper" || profile == "copper_tit") &&
         (p.contains("designer") || p.contains("methodStudies")))
         ids << "S04" << "S07" << "S15";
-    if (p.contains("methodStudies"))
+    if (profile != "composed" && p.contains("methodStudies"))
         ids << "P14" << "P21" << "P22";
     if (p.contains("diagnosis") || !p.value("config").toObject()["actions"].toArray().isEmpty())
         ids << "P26" << "P29" << "P32";

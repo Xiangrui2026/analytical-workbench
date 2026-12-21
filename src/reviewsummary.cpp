@@ -14,11 +14,10 @@ void Workspace::compactReview(const Obj& state) {
     const bool remote = state.value("mode") == "llm";
     const auto source = remote ? asText(state.value("provider")) + "  /  " + asText(state.value("model"))
                                : "离线模拟 · 本地寻优";
-    auto overview = card(
-        body, catalog::get(c.value("profile").toString()).name + "    ·    " + asText(method.value("name")),
-        source + "    ·    " + asText(method.value("technique")) + "    ·    " +
-            QString::number(state.value("overview").toArray().size()) + " 个候选",
-        "mint");
+    auto overview = card(body, catalog::resolve(c).name + "    ·    " + asText(method.value("name")),
+                         source + "    ·    " + asText(method.value("technique")) + "    ·    " +
+                             QString::number(state.value("overview").toArray().size()) + " 个候选",
+                         "mint");
     const auto study = checks.value("evaluation").toObject();
     int qualified = 0;
     for (const auto& item : study.value("methods").toArray())
@@ -28,6 +27,19 @@ void Workspace::compactReview(const Obj& state) {
         QString("独立复评通过 %1 套。选定方案通过 3 次预实验和 3 个独立参考水平。").arg(qualified);
     overview->addWidget(label(remark + "    " + asText(c.value("sample")) + "  ·  正式测定 " +
                               asText(c.value("n")) + " 次"));
+    if (c.value("profile") == "composed") {
+        QStringList scope;
+        for (auto item : c.value("assays").toArray()) {
+            auto t = item.toObject();
+            scope << asText(t.value("name")) + "  " + asText(t.value("estimate")) + " " +
+                         asText(t.value("unit"));
+        }
+        overview->addWidget(label("模拟输入    " + scope.join("    /    "), "muted"));
+        for (auto question : state.value("intent").toObject().value("questions").toArray())
+            overview->addWidget(label(question.toString(), "warnText"));
+    }
+    if (!state.value("retrieval").toObject().isEmpty())
+        overview->addWidget(label(state.value("retrieval").toObject()["note"].toString(), "micro"));
     auto risk = asText(judgement.value("review")).trimmed();
     auto reasoning = button(
         "判断与风险",

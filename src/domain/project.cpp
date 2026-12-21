@@ -112,6 +112,9 @@ QString provenance(const Obj& p) {
     return recorded ? "MIXED_UNVERIFIED" : "SIMULATED";
 }
 Obj fixedConditions(Obj c) {
+    if (c.value("profile") == "composed")
+        for (int i = 1; i <= c.value("assays").toArray().size(); ++i)
+            c.remove("x" + QString::number(i));
     for (auto key :
          {"sample", "name", "operator", "seed", "sampleMl", "n", "fe", "cu", "ca", "mg", "acid", "routine"})
         c.remove(key);

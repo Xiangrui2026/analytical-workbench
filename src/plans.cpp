@@ -89,13 +89,16 @@ void Workspace::plansPage() {
                              field("可用原样", available)}));
         QMap<QString, QDoubleSpinBox*> values;
         QList<QWidget*> inputs;
-        for (const auto& item : catalog::get(cfg.value("profile").toString()).inputs) {
+        for (const auto& item : catalog::resolve(cfg).inputs) {
             auto box = numeric(cfg.value(item.key).toDouble(), item.minimum, item.maximum, 4, item.unit);
             box->setObjectName("input_" + item.key);
             values.insert(item.key, box);
             inputs << field(item.name + "   ·   模拟输入", box);
         }
-        form->addWidget(row(inputs));
+        while (!inputs.isEmpty()) {
+            form->addWidget(row(inputs.mid(0, 3)));
+            inputs = inputs.mid(3);
+        }
         auto consent = new QCheckBox("已核对样品基质、适用范围及操作条件与原方案一致");
         consent->setObjectName("scopeCheck");
         form->addWidget(consent);

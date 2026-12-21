@@ -6,6 +6,8 @@ by the model. Failures are retained, approvals belong to the desktop operator.
 
 from __future__ import annotations
 
+import assay_design
+import assays
 from design_contract import (
     METHODS,
     candidate_list,
@@ -24,7 +26,7 @@ from lineage import fingerprint
 from measurement import campaign, challenge
 from method_evaluation import evaluate, experiment, seeds
 from planner import rank, settings
-from protocol import ACTIONS, BRANCHES, PROFILES, UV, checked, plan
+from protocol import ACTIONS, BRANCHES, PROFILES, UV, channels, checked, plan
 from review import diagnose, graph, impact
 from sample_path import path, with_steps
 
@@ -36,6 +38,8 @@ def local(state):
     if state["stage"] == "propose":
         intent = state["intent"]
         key = intent["profile"]
+        if key == assays.PROFILE:
+            return assay_design.offline(state)
         if not key:
             return dict(decision="hold", reason=" ".join(intent["questions"]))
         active = BRANCHES[key]
@@ -98,7 +102,9 @@ def local(state):
         return dict(
             decision="submit",
             reason=f"三个参考水平最大绝对相对偏差 {checks['maxErrorPct']:.3g}%，仿真及全部核查通过。",
-            review="请核对样品形态、基质分离前提和预计浓度。仅供模拟使用。",
+            review=assays.MODEL
+            if state["base"]["profile"] == assays.PROFILE
+            else "请核对样品形态、基质分离前提和预计浓度。仅供模拟使用。",
         )
     action = checks["action"]
     if action and state["round"] == 1:
@@ -124,9 +130,16 @@ def study(state, answer):
         candidate = checked(c | spec["parameters"])
         record = evaluate(candidate, streams)
         key = candidate["profile"]
-        record.update(
-            method=METHODS[key], technique=PROFILES[key]["instruments"], scope=PROFILES[key]["scope"]
-        )
+        if key == assays.PROFILE:
+            record.update(
+                method=assays.method(candidate),
+                technique=assays.technique(candidate),
+                scope=assays.names(candidate),
+            )
+        else:
+            record.update(
+                method=METHODS[key], technique=PROFILES[key]["instruments"], scope=PROFILES[key]["scope"]
+            )
         if key == "copper_tit":
             record["scope"] = "仅限已分离、无其他络合金属的 Cu(II) 模拟水样，不能解释为原水总铜。"
         state["records"].append(record)
@@ -166,7 +179,7 @@ def compute(state, answer):
     edges = graph(c)
     d = plan(c) | dict(edges=edges, impact={k: impact(edges, k) for k, _ in edges}, engine=fingerprint())
     require(d["ok"], "方案未通过本地量程检查。")
-    d["method"] = METHODS[c["profile"]]
+    d["method"] = assays.method(c) if c["profile"] == assays.PROFILE else METHODS[c["profile"]]
     d["strategy"] = state["proposal"]["strategy"]
     d["executionOptions"] = ["manual", "auto"]
     flow = path(c, state["proposal"], state["candidates"][i])
@@ -201,7 +214,7 @@ def independent_study(state):
         c = c | {"profile": "copper"}
     candidates = {f"candidate{i}": opt for i, opt in enumerate(state["candidates"])}
     methods = list(candidates)
-    if any(k in UV for k in BRANCHES[c["profile"]]):
+    if any(k in UV for k in channels(c)):
         methods += ["log", "visual"]
     n = state["proposal"].get("evaluationRepeats", 4)
     study = experiment(c, methods, n, candidates)
@@ -290,11 +303,7 @@ def pilot_step(state, req):
         state["stage"] = "manualPrep"
         if mode == "manual":
             d["referenceLevels"] = [
-                {
-                    k: challenge(c, "verify", i)[k] / c["dilution"]
-                    for k in BRANCHES[c["profile"]]
-                    if k in UV
-                }
+                {k: challenge(c, "verify", i)[k] / c["dilution"] for k in channels(c) if k in UV}
                 for i in range(3)
             ]
             return
@@ -339,6 +348,13 @@ def advance(state, answer):
     if mode == "hold":
         require(set(answer) == {"reason", "decision"}, "暂停只允许填写理由。")
         state.update(stage="hold", reason=answer["reason"])
+    elif stage == "propose" and mode == "concept" and state["intent"]["profile"] == assays.PROFILE:
+        require(
+            set(answer) == {"decision", "reason", "plan"}, "构想只需说明依据和方案，不接收观测数据。"
+        )
+        state.update(
+            stage="hold", reason=answer["reason"], concept=string(answer["plan"], "研究方案", 4000)
+        )
     elif stage == "propose" and mode == "propose":
         state["base"] = configure(state["base"], state["intent"], answer)
         state["proposal"] = answer
@@ -391,11 +407,12 @@ def turn(req):
     if not state:
         c, intent = initial(req["config"])
         autonomous = req.get("autonomous") is True
-        if autonomous:
+        if autonomous or intent["profile"] == assays.PROFILE:
             c["sampleModel"] = "cp-sample/1"
         state = dict(
             autonomous=autonomous,
             version=VERSION,
+            designProtocol=4,
             base=c,
             intent=intent,
             stage="propose",
@@ -404,7 +421,13 @@ def turn(req):
             events=[],
             mode=req["mode"],
             engine=fingerprint()["digest"],
-            evidence=req.get("evidence", []),
+            evidence=[
+                e
+                for e in req.get("evidence", [])
+                if not e.get("id", "").startswith("M")
+                or ((e.get("id") in ("M24", "M25")) == (intent["profile"] == assays.PROFILE))
+            ],
+            retrieval=req.get("retrieval", {}),
         )
     else:
         require(

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AnalyticalWorkbench VERSION 0.6.0 LANGUAGES CXX)
+project(AnalyticalWorkbench VERSION 0.7.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -25,6 +25,8 @@ target_link_libraries(workflow PUBLIC domain Qt6::Sql)
 qt_add_executable(chempilot WIN32 src/main.cpp src/window.cpp src/plots.cpp
     src/lab.cpp
     src/ui.cpp
+    src/activity.cpp
+    src/taskfeedback.cpp
     src/workspace.cpp
     src/designpages.cpp
     src/comparison.cpp
@@ -84,6 +86,8 @@ if(BUILD_TESTING)
   set_tests_properties(report_replay PROPERTIES TIMEOUT 210)
   add_test(NAME review_replay COMMAND ${Python3_EXECUTABLE} -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/tests/review_replay.py $<TARGET_FILE:chempilot>)
   set_tests_properties(review_replay PROPERTIES TIMEOUT 120)
+  add_test(NAME composed_assays COMMAND ${Python3_EXECUTABLE} -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/tests/exports.py $<TARGET_FILE:chempilot> --assay-test)
+  set_tests_properties(composed_assays PROPERTIES TIMEOUT 150)
   add_test(NAME local_api COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock_api.py $<TARGET_FILE:chempilot>)
   set_tests_properties(workflow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 150)
   set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

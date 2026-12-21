@@ -17,6 +17,7 @@ struct Profile {
 };
 const QList<Profile>& all();
 const Profile& get(const QString& key);
+Profile resolve(const Obj& config);
 int index(const QString& key);
 QStringList names();
 QStringList keys();

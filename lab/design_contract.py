@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 
+import assay_design
+import assays
 from intake import interpret
 from protocol import CHOICES, DEFAULTS, LIMITS, PROFILES, TIT, UV, channels, checked
 from sample_path import DESCRIPTIONS, STEPS
@@ -72,7 +74,18 @@ def parse_answer(raw):
                 start >= 0 and not any(x in text[:start] for x in "[]{}"), "没有找到单个 JSON 对象。"
             )
             raw, end = decoder.raw_decode(text, start)
-            require(not any(x in text[end:] for x in "[]{}"), "请仅返回一个 JSON 对象。")
+            # A repeated transport fragment is harmless only if identical. Do
+            # not pick between competing answers or accept an array of plans.
+            tail = text[end:].strip()
+            if "{" in tail:
+                second, stop = decoder.raw_decode(tail)
+                require(
+                    json.dumps(second, sort_keys=True) == json.dumps(raw, sort_keys=True),
+                    "模型同时给出不同方案，请仅返回一个 JSON 对象。",
+                )
+                tail = tail[stop:]
+            tail = re.sub(r"\[\s*(?:[PGSTUM]\d+)(?:\s*[,，、]\s*[PGSTUM]\d+)*\s*\]", "", tail)
+            require(not any(x in tail for x in "[]{}"), "请仅返回一个 JSON 对象。")
         except json.JSONDecodeError as exc:
             raise ValueError("模型没有返回有效 JSON，未执行。可检查模型后重试本步。") from exc
     require(type(raw) is dict, "模型必须返回单个 JSON 对象。")
@@ -81,11 +94,17 @@ def parse_answer(raw):
 
 
 def initial(raw):
+    # Discard former virtual readings and assumptions before interpreting a
+    # changed task. A previous assay must not veto an unrelated new brief.
+    if isinstance(raw, dict) and raw.get("profile") == assays.PROFILE:
+        raw = {k: v for k, v in raw.items() if k != "assays" and not re.fullmatch("x[0-9]+", k)}
+        for k in ("profile", "dilution", "aliquot", "titrant"):
+            raw[k] = DEFAULTS[k]
     c = checked(raw)
     require(not c.get("routine"), "复用批次不发起设计。")
     task = c["task"].strip()
     require(len(task) <= 6000, "请把需求精简到 6000 字以内，防止截断目标。")
-    intent = interpret(task)
+    intent = assay_design.route(c, interpret(task))
     # Units in a project brief are never guessed from a bare number.
     for key, rx in (
         ("n", r"(?:重复|平行|重复测定|平行测定)\s*(\d+)\s*次|(\d+)\s*次平行"),
@@ -132,12 +151,14 @@ def profile_id(value):
     key = string(value, "方法编号", 64).lower()
     aliases = {code.lower(): name for name, code in METHODS.items()}
     key = aliases.get(key, key)
-    require(key in PROFILES, "方法编号未建模，请使用提供的 profile。")
+    require(key in PROFILES or key == assays.PROFILE, "方法编号未建模，请使用提供的 profile。")
     return key
 
 
 def same_targets(a, b):
     # Profile identifies a procedure. Its analyte inputs define the sample scope.
+    if assays.PROFILE in (a, b):
+        return a == b
     return set(PROFILES[a]["inputs"]) == set(PROFILES[b]["inputs"])
 
 
@@ -156,7 +177,12 @@ def canonical_answer(answer, state):
     if mode == "revise" and answer.get("action") is None:
         answer["action"] = ""
     if mode == "propose" and stage == "propose":
-        if state.get("autonomous"):
+        if state["intent"]["profile"] == assays.PROFILE:
+            require(
+                answer.get("profile", assays.PROFILE) == assays.PROFILE,
+                "当前目标不能自动缩小为水样模板。请定义完整 assays。",
+            )
+        if state.get("autonomous") or state["intent"]["profile"] == assays.PROFILE:
             strategy = answer.get("strategy")
             workflow = answer.get("workflow", {})
             if type(workflow) is not dict:
@@ -179,6 +205,9 @@ def canonical_answer(answer, state):
                 n = int(n)
             require(type(n) is int and 3 <= n <= 20, "评价平行数必须在 3–20 之间。")
             answer["evaluationRepeats"] = n
+        if state["intent"]["profile"] == assays.PROFILE:
+            answer.setdefault("profile", assays.PROFILE)
+            answer.setdefault("goal", state["intent"]["goal"])
         if "profile" not in answer and state["intent"]["profile"]:
             inferred = state["intent"]["profile"]
             require(
@@ -205,13 +234,17 @@ def canonical_answer(answer, state):
 
 
 def configure(c, intent, answer):
+    composed = intent["profile"] == assays.PROFILE
     require(
-        set(answer) - {"workflow", "evaluationRepeats"}
+        set(answer) - {"workflow", "evaluationRepeats"} - ({"assays"} if composed else set())
         == {"decision", "profile", "goal", "strategy", "candidates", "reason"},
         "设计字段不完整或含额外字段。",
     )
     key = answer["profile"]
-    require(isinstance(key, str) and key in PROFILES, "模型选择了未建模的方法。")
+    require(
+        isinstance(key, str) and (key in PROFILES or (composed and key == assays.PROFILE)),
+        "模型选择了未建模的方法。",
+    )
     require(
         not intent["profile"] or key == intent["profile"] or same_targets(intent["profile"], key),
         "所选方法与明确识别的目标不一致，请核对需求。",
@@ -228,6 +261,10 @@ def configure(c, intent, answer):
     )
     for k in FIELDS:
         string(strategy[k], k)
+    if composed:
+        return checked(
+            assays.configure(c, answer.get("assays"), intent["scope"]) | {"goal": answer["goal"]}
+        )
     result = c | {"profile": key, "goal": answer["goal"]}
     if key != c["profile"]:
         for k in ("threshold", "guard"):
@@ -254,7 +291,7 @@ def normalize_candidate(c, spec, pos):
         same_targets(c["profile"], target),
         f"候选 {pos} 的 {target} 未覆盖原目标 {c['profile']}。请保留全部待测物，仅调整方法条件。",
     )
-    allowed = set(parameters(target))
+    allowed = set(assays.parameters(c) if target == assays.PROFILE else parameters(target))
     extra = set(patch) - allowed - {"profile"}
     require(not extra, "候选含未授权或不适用参数 " + ", ".join(sorted(extra))[:100] + "。")
     for key in allowed & set(patch):
@@ -301,6 +338,8 @@ def candidate_list(c, proposals, minimum=2, notices=None):
 
 
 def prompt(state):
+    if state["intent"].get("profile") == assays.PROFILE:
+        return assay_design.prompt(state)
     c = state["base"]
     stage = state["stage"]
     payload = {
@@ -369,7 +408,7 @@ def prompt(state):
                 "reason": "依据与假设",
             },
         )
-        if state.get("autonomous"):
+        if state.get("autonomous") or state["intent"]["profile"] == assays.PROFILE:
             payload["schema"].update(
                 workflow=DESCRIPTIONS, evaluationRepeats="方法评价模拟平行数 3–20 的整数"
             )
@@ -389,7 +428,7 @@ def prompt(state):
         else:
             payload["selected"] = state["selection"]
             payload["checks"] = state["checks"]
-            if state.get("autonomous"):
+            if state.get("autonomous") or state["intent"]["profile"] == assays.PROFILE:
                 payload["samplePath"] = state["trial"]["design"].get("samplePath")
                 payload["instruction"] += (
                     " 结合独立方法评价、处理空白和回收、偏差及RSD判断可用范围。把剩余风险写到review。未通过须修订或暂停。"

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 calls = []
@@ -27,14 +28,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/fail/chat/completions":
             self.data({"error": "synthetic-canary-299"}, 401)
             return
-        assert self.path == "/v1/chat/completions"
+        if self.path == "/cancel/chat/completions":
+            time.sleep(2)
+            return
+        assert self.path in ("/v1/chat/completions", "/interrupted/chat/completions")
         msg = payload["messages"][0]
         if msg["role"] == "system":
             task = json.loads(payload["messages"][1]["content"])
             assert "private-operator" not in str(task) and "private-sample-id" not in str(task)
             stage = task["stage"]
+            if self.path.startswith("/interrupted/") and stage == "select":
+                attempt = calls.count("interrupted")
+                if attempt < 3:
+                    calls.append("interrupted")
+                    if not attempt:
+                        time.sleep(1.9)
+                        self.data({"error": "synthetic-canary-299"}, 503)
+                    else:
+                        self.data({"choices": [{"message": {"content": "not json"}}]})
+                    return
             calls.append(stage)
-            if stage == "propose" and task.get("permittedProfiles") == ["panel"]:
+            if stage == "propose" and task.get("permittedProfiles") == ["composed"]:
+                assert "酱油" in task["task"] and "panel" not in str(task)
+                assert ("10.0000/food" in str(task["evidence"])) == (
+                    calls.count("search-food") == 1 and "no-results" not in calls
+                )
+                reply = task["schema"]
+                reply["reason"] = "独立分样与处理。"
+                reply["candidates"][1]["parameters"].update(dilution=16, aliquot=3)
+            elif stage == "propose" and task.get("permittedProfiles") == ["panel"]:
                 valid = "validationFeedback" in task
                 reply = dict(
                     decision="propose",
@@ -93,7 +115,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 assert stage == "judge" and task["checks"]["ok"] and task["selected"]["index"] == 1
                 assert (
-                    len(task["checks"]["verify"]["values"]) in (3, 15)
+                    len(task["checks"]["verify"]["values"]) in (3, 6, 15)
                     and task["checks"]["maxErrorPct"] < 5
                 )
                 reply = dict(
@@ -137,7 +159,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         assert self.headers.get("Authorization") is None
         parsed = urlsplit(self.path)
         params = parse_qs(parsed.query)
-        if parsed.path == "/Crossref":
+        if parsed.path in ("/DesignWorks", "/Unreachable"):
+            assert params["query.bibliographic"] == [
+                "soy sauce free amino acids titratable acidity determination"
+            ]
+            if parsed.path == "/Unreachable":
+                calls.append("no-results")
+                self.data({}, 503)
+            else:
+                calls.append("search-food")
+                item = dict(
+                    title=["Synthetic record"], DOI="10.0000/FOOD", issued={"date-parts": [[2025]]}
+                )
+                self.data({"message": {"items": [item, item]}})
+        elif parsed.path == "/Crossref":
             assert params["query.bibliographic"] == ["water 滴定"]
             self.data(
                 {
@@ -190,6 +225,20 @@ if __name__ == "__main__":
             "evaluate",
             "propose",
             "propose",
+            "select",
+            "judge",
+            "search-food",
+            "propose",
+            "select",
+            "judge",
+            "no-results",
+            "propose",
+            "select",
+            "judge",
+            "propose",
+            "interrupted",
+            "interrupted",
+            "interrupted",
             "select",
             "judge",
         ]

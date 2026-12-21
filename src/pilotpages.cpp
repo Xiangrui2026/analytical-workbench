@@ -58,11 +58,15 @@ void Workspace::labsheet(QVBoxLayout* where, const QString& stage, int count, co
     for (auto r : records)
         if (r.toObject().contains("fields"))
             optical = true;
-    where->addWidget(label(prep      ? "请填写实际移取量、定容体积与独立标定后的使用浓度。"
-                           : optical ? "按每行标明的次序填写三列。光度输入吸光度，峰位填 "
-                                       "nm。滴定依次填初读、终读、空白，单位 mL。空白为零也请填 0。"
-                                     : "每行记录一次独立滴定，使用 mL。空白即使为零也须填写。",
-                           "muted"));
+    const bool composed = (pilot ? trial : p).value("config").toObject()["profile"] == "composed";
+    where->addWidget(
+        label(!prep && composed
+                  ? "外标按行输入对应组分的原始响应，滴定依次填初读、终读、空白（mL）。空白为零也请填 0。"
+              : prep    ? "请填写实际移取量、定容体积与独立标定后的使用浓度。"
+              : optical ? "按每行标明的次序填写三列。光度输入吸光度，峰位填 "
+                          "nm。滴定依次填初读、终读、空白，单位 mL。空白为零也请填 0。"
+                        : "每行记录一次独立滴定，使用 mL。空白即使为零也须填写。",
+              "muted"));
     auto key = formName(stage, p);
     auto storage = pilot ? "pilotEntries" : "entries";
     int n = count * records.size();
@@ -256,8 +260,12 @@ void Workspace::pilotPage(const Obj& state) {
             }
             if (!levels.isEmpty())
                 input->addWidget(label("光度工作液三个参考水平    " + levels.join("    /    "), "status"));
-            if (cfg.value("profile") != "copper" && cfg.value("profile") != "iron" &&
-                cfg.value("profile") != "metals")
+            if (cfg.value("profile") == "composed")
+                input->addWidget(
+                    label("外标参考为各项上限的 16%、39%、72%。如有滴定，参考净耗为 3.5、7.1、12.8 mL。",
+                          "status"));
+            else if (cfg.value("profile") != "copper" && cfg.value("profile") != "iron" &&
+                     cfg.value("profile") != "metals")
                 input->addWidget(
                     label("滴定参考净耗 3.5、7.1、12.8 mL，选择性钙通道分别取其 62%。", "status"));
         }

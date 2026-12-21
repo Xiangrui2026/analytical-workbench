@@ -25,7 +25,7 @@ Obj configure(const Obj& source, const Obj& sample) {
     auto c = source.value("config").toObject();
     for (auto key : {"sample", "operator", "sampleMl", "n"})
         c[key] = sample.value(key);
-    for (const auto& field : catalog::get(c.value("profile").toString()).inputs)
+    for (const auto& field : catalog::resolve(c).inputs)
         c[field.key] = sample.value(field.key);
     const QString name = c.value("sample").toString().trimmed();
     require(!name.isEmpty() && !c.value("operator").toString().trimmed().isEmpty(),

@@ -39,6 +39,13 @@ void setVersion(const QString& path, int version, bool legacy = false) {
             q.addBindValue(json(old));
             check(q.exec(), q.lastError().text());
         }
+        if (version == 2) {
+            // Simulate a user who saved a paper before it entered the bundled library.
+            q.prepare("UPDATE sources SET id='Uprior',body=? WHERE id='P33'");
+            q.addBindValue(
+                json({{"id", "Uprior"}, {"doi", "10.3390/foods15040706"}, {"use", "prior notes"}}));
+            check(q.exec() && q.numRowsAffected() == 1, "earlier DOI fixture");
+        }
         check(q.exec(QString("PRAGMA user_version=%1").arg(version)), "schema fixture");
         db.close();
     }
@@ -129,8 +136,14 @@ int main(int argc, char** argv) {
         setVersion(temp.path(), 0, true);
         versionChecks(temp.path());
         invalidationChecks();
+        setVersion(temp.path(), 2);
         {
             Store reloaded(temp.path());
+            check(reloaded.reference("Uprior")["use"] == "prior notes" &&
+                      reloaded.reference("P33")["doi"] == "10.3390/foods15040706" &&
+                      reloaded.addPaper({{"doi", "10.3390/FOODS15040706"}}) == "Uprior" &&
+                      reloaded.papers("foods15040706").size() == 1,
+                  "preserve user citation on catalog update");
             check(reloaded.stock(false).size() == 4, "inventory after reopen");
             check(reloaded.project("old").value("serial") == 2, "legacy data after reopen");
         }

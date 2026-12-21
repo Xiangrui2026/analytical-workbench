@@ -8,8 +8,10 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QScrollBar>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <memory>
 #include <stdexcept>
 using namespace ui;
 namespace {
@@ -252,27 +254,56 @@ void Workspace::finishBatch() {
         finishReport();
     });
 }
-void Workspace::finishReport() {
-    try {
-        auto path = db.path + "/reports/" + p.value("id").toString() + "/" + p.value("batchId").toString();
-        lastExport = report::exportBundle(db, p, path);
-        remember("file", lastExport, "自动归档 PDF、读数和证据快照");
-        render(7);
-    } catch (const std::exception& e) {
-        render(7);
-        warn(QString("批次已保存，报告写入失败。请另选存储位置。\n") + QString::fromUtf8(e.what()));
-    }
+void Workspace::finishReport(QString path) {
+    if (saving)
+        return;
+    const bool automatic = path.isEmpty();
+    if (automatic)
+        path = db.path + "/reports/" + p.value("id").toString() + "/" + p.value("batchId").toString();
+    // Read Qt SQL and GUI state on their owner thread. Export from immutable
+    // copies, then record the path only after the staging folder is committed.
+    auto references = report::referencesFor(db, p);
+    struct Result {
+        QString file, error;
+    };
+    auto result = std::make_shared<Result>();
+    auto writer = QThread::create([record = p, references, baseFont = font(), path, result] {
+        try {
+            result->file = report::exportBundle(record, references, baseFont, path);
+        } catch (const std::exception& e) {
+            result->error = QString::fromUtf8(e.what());
+        } catch (...) {
+            result->error = "归档工作线程异常。";
+        }
+    });
+    connect(writer, &QThread::finished, writer, &QObject::deleteLater);
+    connect(writer, &QThread::finished, this, [this, automatic, path, result] {
+        saving = false;
+        busy(false);
+        guard([&] {
+            if (!result->error.isEmpty()) {
+                render(7);
+                warn("批次已保存，报告写入失败。请重新生成或另选存储位置。\n" + result->error);
+                return;
+            }
+            lastExport = result->file;
+            if (automatic || !QFileInfo::exists(p.value("file").toString()))
+                remember("file", lastExport, automatic ? "自动归档 PDF、读数和证据快照" : "重新导出报告");
+            if (!automatic)
+                message = "已保存到 " + path;
+            render(7);
+        });
+    });
+    saving = true;
+    busy(true);
+    activity->start("正在生成报告", "测定记录已保存。正在排版 PDF、整理原始读数并校验归档。");
+    tip("请等待归档完成后再关闭窗口。");
+    writer->start();
 }
 void Workspace::saveAs() {
     auto dir = QFileDialog::getExistingDirectory(this, "选择导出目录");
-    if (dir.isEmpty())
-        return;
-    auto path = dir + "/ChemPilot-" + p.value("batchId").toString().left(8) + "-" + uid().left(5);
-    lastExport = report::exportBundle(db, p, path);
-    if (!QFileInfo::exists(p.value("file").toString()))
-        remember("file", lastExport, "重新导出报告");
-    message = "已保存到 " + path;
-    render(7);
+    if (!dir.isEmpty())
+        finishReport(dir + "/ChemPilot-" + p.value("batchId").toString().left(8) + "-" + uid().left(5));
 }
 void Workspace::reportPage() {
     auto s = p.value("summary").toObject();

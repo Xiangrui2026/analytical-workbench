@@ -3,6 +3,7 @@
 #include "plots.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QFile>
 #include <QHeaderView>
 #include <QPainter>
@@ -404,7 +405,13 @@ QWidget* curves(const Obj& run) {
         auto type = t.value("type").toString();
         Arr pts = raw[type].toArray();
         plot->line.reset();
-        if (type == "trace") {
+        if (type == "component") {
+            auto component = raw.value("components").toArray().at(t.value("component").toInt()).toObject();
+            pts = component.value("points").toArray();
+            detail->setText(asText(component.value("name")) + "    " +
+                            showNumber(component.value("value"), 6) + " " + asText(raw.value("unit")) +
+                            "    R² = " + showNumber(component.value("r2"), 8));
+        } else if (type == "trace") {
             auto r = raw.value("raw").toArray().at(0).toObject();
             pts = r.value("trace").toArray();
             detail->setText("终点 " + showNumber(r.value("final"), 6) + " mL     理论净当量 " +
@@ -421,7 +428,7 @@ QWidget* curves(const Obj& run) {
             auto a = v.toArray();
             plot->points.push_back({a.at(0).toDouble(), a.at(1).toDouble()});
         }
-        if (type == "points" && plot->points.size() > 2)
+        if ((type == "points" || type == "component") && plot->points.size() > 2)
             plot->line = chem::fit(plot->points);
         plot->xLabel = t.value("x").toString();
         plot->yLabel = t.value("y").toString();
@@ -431,7 +438,8 @@ QWidget* curves(const Obj& run) {
     refresh(0);
     menu->setMinimumWidth(210);
     menu->setMaximumWidth(380);
-    l->addWidget(row({menu, nullptr, badge("模拟曲线", "neutral")}));
+    l->addWidget(row(
+        {menu, nullptr, badge(run.value("origin") == "SIMULATED" ? "模拟曲线" : "记录曲线", "neutral")}));
     l->addWidget(plot);
     l->addWidget(detail);
     return w;
@@ -520,7 +528,12 @@ void dialogText(QWidget* parent, QString title, QString detail) {
     b->setReadOnly(true);
     b->setPlainText(detail);
     l->addWidget(b);
-    l->addWidget(row({nullptr, button("关闭", [&] { d.accept(); }, "primary")}));
+    auto copy = button("复制全文", {});
+    QObject::connect(copy, &QPushButton::clicked, copy, [copy, b] {
+        QApplication::clipboard()->setText(b->toPlainText());
+        copy->setText("已复制");
+    });
+    l->addWidget(row({copy, nullptr, button("关闭", [&] { d.accept(); }, "primary")}));
     d.exec();
 }
 } // namespace ui

@@ -1,4 +1,5 @@
 #pragma once
+#include "activity.h"
 #include "lab.h"
 #include "store.h"
 #include "ui.h"
@@ -16,6 +17,7 @@ public:
     bool workflowTest(const QString& output, bool capture);
     bool designerTest(const QString& folder, bool capture);
     bool networkTest(const QString& endpoint);
+    bool assayExample(const QString& folder, bool runTest);
     bool reviewExample(const QString& folder, QString key);
     bool reviewPreview(const QString& folder);
 
@@ -35,6 +37,11 @@ private:
     QVBoxLayout* body = nullptr;
     QWidget *sheet = nullptr, *footer = nullptr, *navigation = nullptr, *bar = nullptr;
     QScrollArea* scroll = nullptr;
+    ActivityStrip* activity = nullptr;
+    void localActivity(const QString& command, const Obj& input);
+    void webActivity(bool modelRequest, bool designRequest);
+    void webProblem(QString reason, bool designRequest, bool cancelled = false);
+    void designNotice(const Obj& work);
     QLabel *status = nullptr, *feedback = nullptr;
     QPushButton *nextButton = nullptr, *backButton = nullptr, *stopButton = nullptr;
     QComboBox* selector = nullptr;
@@ -44,7 +51,8 @@ private:
     QString provider = "DeepSeek", model = "deepseek-flash", endpoint = "https://api.deepseek.com", token;
     QString query, engine = "Crossref", openAlexKey;
     bool manualEditor = false;
-    bool pauseAtPilot = false, expandedReview = false;
+    bool pauseAtPilot = false, expandedReview = false, searchOnDesign = false;
+    QString designSearchTerm, testSearchUrl;
     void compactReview(const Obj& state);
     Arr results;
     bool inventoryDemo = false;
@@ -74,7 +82,7 @@ private:
     void batch();
     void queueOne();
     void finishBatch();
-    void finishReport();
+    void finishReport(QString path = {});
     void saveAs();
     void stop();
     void nextBatch();
@@ -116,9 +124,11 @@ private:
     void addMethod();
     void importDoc();
     void lookup(QString local = {});
-    void modelChat(const Arr& messages, std::function<void(QString)> accept);
+    void modelChat(const Arr& messages, std::function<void(QString)> accept, bool designRequest = false);
     void manualTaskPage();
     void beginDesign(bool external);
+    void startDesign(bool external, const Obj& retrieval = {});
+    void findDesignPapers(const QString& term);
     void designTurn(Obj request);
     void handleTurn(Obj output);
     void sendDesignTurn(Obj pending);
@@ -127,7 +137,8 @@ private:
     void evaluationCard();
     void judgeStudy();
     void evaluateMethods(Arr ids, int count);
-    void sendWeb(QNetworkRequest request, QByteArray post, std::function<void(Obj)> onOk);
+    void sendWeb(QNetworkRequest request, QByteArray post, std::function<void(Obj)> onOk,
+                 std::function<void(QString)> fallback = {}, bool designRequest = false);
     void analysisCard(const Obj& record, QString title);
     void changeControl(QString option);
     void transferPhoto(Obj state, const QImage& image);

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QTemporaryDir>
 #include <stdexcept>
 
@@ -54,7 +55,20 @@ QByteArray ris(const Arr& records) {
     return lines;
 }
 } // namespace
-QString exportBundle(const Store& db, const Obj& p, QString dir) {
+Arr referencesFor(const Store& db, const Obj& p) {
+    Arr evidence;
+    QSet<QString> seen;
+    for (auto k : refCodes(p)) {
+        auto r = db.reference(k);
+        auto doi = r.value("doi").toString().toLower();
+        if (r.isEmpty() || (!doi.isEmpty() && seen.contains(doi)))
+            continue;
+        seen.insert(doi);
+        evidence.append(r);
+    }
+    return evidence;
+}
+QString exportBundle(const Obj& p, const Arr& evidence, const QFont& font, QString dir) {
     require(p.value("approval").toObject()["hash"].toString() == methodHash(p), "方案与审批不一致。");
     require(!p.value("runs").toArray().isEmpty(), "尚无批次数据。");
     const QString parent = QFileInfo(dir).absolutePath();
@@ -70,12 +84,6 @@ QString exportBundle(const Store& db, const Obj& p, QString dir) {
     raw.remove("draft");
     raw.remove("designerWork");
     raw.remove("pilotEntries");
-    Arr evidence;
-    for (auto k : refCodes(p)) {
-        auto r = db.reference(k);
-        if (!r.isEmpty())
-            evidence.append(r);
-    }
     raw["bibliography"] = evidence;
     raw["software"] = Obj{{"name", "ChemPilot"},
                           {"version", QCoreApplication::applicationVersion()},
@@ -123,6 +131,16 @@ QString exportBundle(const Store& db, const Obj& p, QString dir) {
                         curves += csvLine(vals);
                     }
                 };
+                for (auto item : part["components"].toArray()) {
+                    auto component = item.toObject();
+                    auto label = component["name"].toString();
+                    series(label + " / calibration", component["points"].toArray());
+                    auto values = component["signals"].toObject();
+                    for (const auto& role : values.keys())
+                        if (!role.startsWith("s") || role == "sample" || role == "spike")
+                            series(label + " / " + role, Arr{Arr{values[role]}});
+                    series(label + " / value", Arr{Arr{component["value"], part["unit"]}});
+                }
                 for (auto name : {"scan", "points", "standards"})
                     series(name, part[name].toArray());
                 for (auto role : {"sample", "ref", "spike", "end"}) {
@@ -153,7 +171,7 @@ QString exportBundle(const Store& db, const Obj& p, QString dir) {
     put(path.filePath("quality.csv"), bom + quality.toUtf8());
     put(path.filePath("curves.csv"), bom + curves.toUtf8());
     put(path.filePath("summary.csv"), bom + agg.toUtf8());
-    writeDocuments(p, evidence, path);
+    writeDocuments(p, evidence, path, font);
     QByteArray manifest;
     for (auto name : {"raw.json", "references.ris", "ChemPilot.pdf", "SOP.pdf", "observations.csv",
                       "quality.csv", "curves.csv", "summary.csv"}) {

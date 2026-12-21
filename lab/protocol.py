@@ -9,6 +9,9 @@ import json
 import math
 from pathlib import Path
 
+import assay_plan
+import assays
+
 DEFAULTS = json.loads(Path(__file__).with_name("profile.json").read_text(encoding="utf8"))
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf8"))
 if CATALOG.get("schema") != 1:
@@ -76,10 +79,17 @@ def checked(raw):
         raise ValueError("光度读数方式无效。")
     if type(c.get("routine", False)) is not bool:
         raise ValueError("例行标记无效。")
+    composed = c.get("profile") == assays.PROFILE
+    if composed:
+        assays.check_config(c)
     for k, (lo, hi) in LIMITS.items():
+        if composed and k in assays.LIMITS:
+            lo, hi = assays.LIMITS[k]
         if type(c[k]) not in (float, int) or not lo <= c[k] <= hi:
             raise ValueError(f"{k} 应在 {lo:g} 与 {hi:g} 之间")
     for k, options in CHOICES.items():
+        if k == "profile" and composed:
+            continue
         if c[k] not in options:
             raise ValueError(f"不支持的选项 {k}")
     if not isinstance(c["actions"], list) or any(k not in ACTIONS for k in c["actions"]):
@@ -97,7 +107,21 @@ def checked(raw):
 
 
 def channels(c):
+    if c["profile"] == assays.PROFILE:
+        return tuple(assays.targets(c))
     return BRANCHES[c["profile"]]
+
+
+def label(c, b):
+    if c["profile"] == assays.PROFILE:
+        return assays.targets(c)[b]["name"]
+    return LABEL[b]
+
+
+def unit(c, b):
+    if c["profile"] == assays.PROFILE:
+        return assays.targets(c)[b]["unit"]
+    return UNITS[b]
 
 
 def truth(c, b):
@@ -114,6 +138,8 @@ def endpoint(c, b, value):
 
 
 def kit(c):
+    if c["profile"] == assays.PROFILE:
+        return assay_plan.kit(c)
     rows, demand = [], {}
 
     def stock(sku, name, qty, unit="mL"):
@@ -183,6 +209,8 @@ def batch_check(c):
     """Only check the current lot against a locked procedure. Never choose a route."""
     if c.get("routine") is not True:
         raise ValueError("缺少复用批次标记。")
+    if c["profile"] == assays.PROFILE:
+        return assay_plan.check(c)
     checks = []
     volume = 0.0
 
@@ -234,6 +262,8 @@ def batch_check(c):
 def plan(c):
     if c.get("routine"):
         raise ValueError("例行批次不能重新设计。请建立新方案。")
+    if c["profile"] == assays.PROFILE:
+        return assay_plan.plan(c)
     route, refs, notes, checks, work, manual = (
         [],
         set("P02 P10 P24 P25 P27 P28 G03 G04 S01".split()),

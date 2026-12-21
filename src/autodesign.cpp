@@ -7,6 +7,40 @@
 
 using namespace ui;
 namespace {
+bool legacyRequest(const Obj& state) {
+    const auto stage = state.value("stage").toString();
+    return (stage == "propose" || stage == "select" || stage == "judge") &&
+           state.value("designProtocol").toInt() < 4;
+}
+QString searchTerms(QString text) {
+    QStringList terms;
+    const QList<QPair<QString, QString>> words = {{"酱油", "soy sauce"},
+                                                  {"氨基酸态氮", "amino nitrogen"},
+                                                  {"氨基酸", "free amino acids"},
+                                                  {"总酸", "titratable acidity"},
+                                                  {"水样", "water"},
+                                                  {"铜", "copper"},
+                                                  {"铁", "iron"},
+                                                  {"硬度", "hardness"},
+                                                  {"钙", "calcium"},
+                                                  {"镁", "magnesium"},
+                                                  {"维生素", "vitamin"},
+                                                  {"果汁", "juice"},
+                                                  {"牛奶", "milk"},
+                                                  {"咖啡因", "caffeine"},
+                                                  {"硝酸盐", "nitrate"},
+                                                  {"磷酸盐", "phosphate"},
+                                                  {"蛋白", "protein"},
+                                                  {"氯离子", "chloride"},
+                                                  {"葡萄糖", "glucose"},
+                                                  {"滴定", "titration"},
+                                                  {"光度", "spectrophotometry"}};
+    for (auto [term, en] : words)
+        if ((text.contains(term) || text.contains(en, Qt::CaseInsensitive)) &&
+            !(term == "氨基酸" && text.contains("氨基酸态氮")))
+            terms << en;
+    return terms.isEmpty() ? QString{} : terms.join(" ") + " determination";
+}
 QString pretty(const Obj& data) {
     return QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Indented));
 }
@@ -46,7 +80,8 @@ void Workspace::taskPage() {
     auto note = area("task", 100);
     note->setPlaceholderText("例如，水样中铜约 1.6 mg/L，平行 3 次。现场先快检，再定量复核。");
     intro->addWidget(note);
-    intro->addWidget(row({field("基质与前提", edit("matrix")), field("样品编号", edit("sample")),
+    auto matrix = edit("matrix");
+    intro->addWidget(row({field("基质与前提", matrix), field("样品编号", edit("sample")),
                           button("导入文档", [this] { importDoc(); }, "secondary", "file")}));
     if (p.contains("document"))
         intro->addWidget(
@@ -72,14 +107,47 @@ void Workspace::taskPage() {
     manual->setChecked(pauseAtPilot);
     manual->setObjectName("pauseAtPilot");
     connect(manual, &QCheckBox::toggled, this, [this](bool on) { pauseAtPilot = on; });
-    plan->addWidget(manual);
-    plan->addWidget(label("模型接收需求、基质、参数、题录与质控摘要。通常 3 次请求，可修订 1 "
+    auto search = new QCheckBox("设计前查论文");
+    search->setObjectName("searchOnDesign");
+    search->setChecked(searchOnDesign);
+    auto term = line(designSearchTerm, "只向 Crossref 发送此处的检索词。留空时直接设计");
+    term->setObjectName("designSearchTerm");
+    term->setMaxLength(180);
+    term->setVisible(searchOnDesign);
+    auto suggest = [this, note, matrix, term] {
+        if (!term->isModified() && searchOnDesign) {
+            static const auto example = parse(readResource("lab/profile.json"))["matrix"].toString();
+            auto sample = matrix->text() == example ? QString{} : matrix->text();
+            designSearchTerm = searchTerms(note->toPlainText() + " " + sample);
+            term->setText(designSearchTerm);
+        }
+    };
+    connect(search, &QCheckBox::toggled, term, [this, term, suggest](bool enabled) {
+        searchOnDesign = enabled;
+        term->setVisible(enabled);
+        if (enabled && !term->isModified())
+            suggest();
+    });
+    connect(note, &QPlainTextEdit::textChanged, term, suggest);
+    connect(matrix, &QLineEdit::textChanged, term, suggest);
+    connect(term, &QLineEdit::textEdited, term, [this](QString s) { designSearchTerm = s; });
+    plan->addWidget(row({search, manual, nullptr}));
+    plan->addWidget(term);
+    plan->addWidget(label("默认按原理直接设计。可选查题录，仅发送框内检索词。一般 3 次模型请求，可修订 1 "
                           "轮，格式错误自动纠正 1 次。离线试跑不调用模型。",
                           "micro"));
     if (p.contains("designerWork")) {
         auto pending = p.value("designerWork").toObject();
         auto state = pending.value("state").toObject();
-        if (state.value("stage") == "pilot" || state.value("stage").toString().startsWith("manual")) {
+        if (legacyRequest(state)) {
+            auto info =
+                card(body, "需求已保留，可用新版重新设计",
+                     "旧版请求与当前引擎不兼容。重新设计会保留旧版本。如需接着处理旧数据，请使用原版本。",
+                     "warning");
+            if (pending.contains("issue"))
+                info->addWidget(label("上次停止原因　" + pending.value("issue").toString(), "micro"));
+        } else if (state.value("stage") == "pilot" ||
+                   state.value("stage").toString().startsWith("manual")) {
             auto resume = card(body, "已保存预实验进度", stageLabel(state.value("stage").toString()));
             resume->addWidget(button("继续预实验", [this, state] {
                 if (state.value("inputHash") != hashOf(cfg())) {
@@ -91,30 +159,23 @@ void Workspace::taskPage() {
             }));
         } else
             designRecord(state, true);
-        if (pending.contains("issue")) {
-            auto fix = card(body, "保留进度，等待修正", pending.value("issue").toString(), "warning");
-            fix->addWidget(label("已生成带检查反馈的请求。仅重试本步，无需重复发起整个设计。", "muted"));
-        }
         if (state.value("stage") == "ready") {
             auto save = card(body, "方案已生成", "上次未能写入库存与工程。核查模拟库存后可直接重试保存。");
             save->addWidget(button("重新保存方案", [this, state] { installDesign(state); }));
         }
-        if (pending.contains("messages")) {
-            auto l = card(body, "断点已保留", "失败或取消后只重试当前步骤，之前的模拟和判断已保存。");
-            l->addWidget(
-                row({button("查看待发数据",
-                            [this, pending] {
-                                dialogText(this, "本次模型输入",
-                                           pending.value("messages")
-                                               .toArray()
-                                               .last()
-                                               .toObject()
-                                               .value("content")
-                                               .toString());
-                            }),
-                     button(
-                         "继续本步", [this, pending] { guard([this, pending] { resumeDesign(pending); }); },
-                         "primary")}));
+        if (!legacyRequest(state) && pending.contains("messages")) {
+            auto l = card(body, "已保存的模型请求", "可查看本步输入。继续设计请使用右下角按钮。");
+            l->addWidget(row({button("查看待发数据",
+                                     [this, pending] {
+                                         dialogText(this, "本次模型输入",
+                                                    pending.value("messages")
+                                                        .toArray()
+                                                        .last()
+                                                        .toObject()
+                                                        .value("content")
+                                                        .toString());
+                                     }),
+                              nullptr}));
         }
     }
     if (p.contains("designer") && !edited)
@@ -145,7 +206,9 @@ void Workspace::taskPage() {
         action("重新保存方案", [this, saved] { installDesign(saved.value("state").toObject()); });
     } else if (saved.contains("messages") && sameTask) {
         action(
-            saved.contains("issue") ? "带反馈重试本步" : "继续当前设计",
+            legacyRequest(saved["state"].toObject()) ? "用新版 AI 重新设计"
+            : saved.contains("issue")                ? "带反馈重试本步"
+                                                     : "继续当前设计",
             [this, saved] { resumeDesign(saved); }, true, "ai");
     } else if (!edited && reached(p) >= 5)
         action(frozen ? "查看批准方法" : "复核方案与实验数据", [this] {
@@ -157,7 +220,18 @@ void Workspace::taskPage() {
         });
     else
         action("用 AI 自动设计", [this] { beginDesign(true); }, true, "ai");
-    tip("无需预选模板。先检查发送内容，未配置服务可离线试跑。");
+    if (sameTask && legacyRequest(saved["state"].toObject())) {
+        tip("可使用当前需求重新设计，也可先离线试跑。");
+        activity->notice("已恢复旧版需求", "旧版只支持水样方案。新版会按当前需求重建设计，原记录将保留。",
+                         "上次停止原因　" +
+                             saved["issue"].toString("旧版请求与当前引擎不兼容。").simplified().left(60));
+    } else if (sameTask &&
+               (saved.contains("serviceIssue") || saved.contains("issue") || pendingStage == "hold")) {
+        tip(pendingStage == "hold" ? "设计记录已保存，请核对暂停原因。"
+                                   : "进度已保存。继续本步会重新请求模型。");
+        designNotice(saved);
+    } else
+        tip("模型接收需求、基质、方法条件、题录与质控摘要。离线试跑不会联网。");
 }
 
 void Workspace::beginDesign(bool external) {
@@ -171,6 +245,13 @@ void Workspace::beginDesign(bool external) {
         render(11);
         return;
     }
+    if (external && searchOnDesign) {
+        findDesignPapers(designSearchTerm.trimmed());
+        return;
+    }
+    startDesign(external);
+}
+void Workspace::startDesign(bool external, const Obj& retrieval) {
     if (p.contains("designerWork")) {
         db.snapshot(p, "保留上次中断或暂缓的自动设计");
         p.remove("designerWork");
@@ -178,9 +259,18 @@ void Workspace::beginDesign(bool external) {
         save();
     }
     Arr evidence;
+    for (auto item : retrieval.value("items").toArray()) {
+        auto ref = item.toObject();
+        evidence.append(Obj{{"id", ref["id"]},
+                            {"title", ref["title"].toString().left(200)},
+                            {"year", ref["year"]},
+                            {"doi", ref["doi"]},
+                            {"level", ref["level"]}});
+    }
     for (auto r : db.methods()) {
         const auto id = r.value("id").toString();
-        if (!QStringList{"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "M09", "M23"}.contains(id))
+        if (!QStringList{"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "M09", "M23", "M24", "M25"}
+                 .contains(id))
             continue;
         evidence.append(Obj{{"id", id},
                             {"title", r.value("title")},
@@ -191,16 +281,19 @@ void Workspace::beginDesign(bool external) {
         auto ref = db.reference(id.toString());
         evidence.append(Obj{
             {"id", id}, {"title", ref.value("title").toString().left(180)}, {"level", ref.value("level")}});
-        if (evidence.size() >= 17)
+        if (evidence.size() >= 24)
             break;
     }
     expandedReview = false;
-    designTurn(
-        {{"mode", external ? "llm" : "local"}, {"evidence", evidence}, {"autonomous", !pauseAtPilot}});
+    designTurn({{"mode", external ? "llm" : "local"},
+                {"evidence", evidence},
+                {"autonomous", !pauseAtPilot},
+                {"retrieval", retrieval}});
 }
 void Workspace::designTurn(Obj input) {
     request("auto_design", input, [this](Obj response) { handleTurn(response); });
-    tip("正在计算候选、核查库存及运行模拟实验…");
+    if (lab.busy())
+        tip("可随时停止，已保存的步骤会保留。");
 }
 void Workspace::handleTurn(Obj output) {
     auto state = output.value("state").toObject();
@@ -216,7 +309,7 @@ void Workspace::handleTurn(Obj output) {
     }
     if (state.value("inputHash") != hashOf(cfg()))
         throw std::runtime_error("任务条件已改变，请重新设计。");
-    if (output.contains("messages")) {
+    if (output.contains("messages") && state["intent"].toObject()["profile"] != "composed") {
         auto msgs = output.value("messages").toArray();
         auto system = msgs.at(0).toObject();
         system["content"] =
@@ -249,7 +342,6 @@ void Workspace::handleTurn(Obj output) {
         remember("designerWork", output, "自动设计 · " + stageLabel(phase));
         render(0);
         if (phase == "hold") {
-            tip("自动设计已暂停。请检查方法范围、数据与条件。", true);
             reveal("designTrace");
         } else if (output.contains("messages")) {
             if (state.value("provider") != provider || state.value("model") != model ||
@@ -270,9 +362,8 @@ void Workspace::resumeDesign(Obj pending) {
         render(11);
         return;
     }
-    if (state.value("stage") == "propose" &&
-        (state.value("version") == "cp-designer/1" || state.value("version") == "cp-designer/2")) {
-        // The previous release saved its request, but not a rejected response. Rebuild only the proposal.
+    if (legacyRequest(state)) {
+        // Avoid spending a model request on a checkpoint the new engine cannot evaluate.
         beginDesign(true);
         return;
     }
@@ -291,6 +382,8 @@ void Workspace::designIssue(const QString& message) {
                         "permittedProfiles，参数仅选当前方法允许的键。";
     msgs[1] = Obj{{"role", "user"}, {"content", QString::fromUtf8(json(context))}};
     work["messages"] = msgs;
+    work.remove("serviceIssue");
+    work.remove("cancelled");
     work["issue"] = message.left(500);
     auto state = work.value("state").toObject();
     auto repairs = state.value("repairs").toArray();
@@ -309,8 +402,6 @@ void Workspace::designIssue(const QString& message) {
         return;
     }
     render(0);
-    reveal("designTrace");
-    tip("已保留进度，可带检查反馈重试这一环节。", true);
 }
 void Workspace::sendDesignTurn(Obj pending) {
     auto state = pending.value("state").toObject();
@@ -318,14 +409,17 @@ void Workspace::sendDesignTurn(Obj pending) {
         state.value("model") != model || state.value("addressHash") != hashOf(Obj{{"address", endpoint}}))
         throw std::runtime_error("请恢复原需求和模型设置，或开始新设计。");
     auto messages = pending.value("messages").toArray();
-    modelChat(messages, [this, state, messages](QString answer) mutable {
-        auto inputs = state.value("requests").toArray();
-        inputs.append(Obj{{"at", stamp()},
-                          {"stage", state.value("stage")},
-                          {"sha256", hashOf(Obj{{"messages", messages}})}});
-        state["requests"] = inputs;
-        designTurn({{"state", state}, {"answer", answer}});
-    });
+    modelChat(
+        messages,
+        [this, state, messages](QString answer) mutable {
+            auto inputs = state.value("requests").toArray();
+            inputs.append(Obj{{"at", stamp()},
+                              {"stage", state.value("stage")},
+                              {"sha256", hashOf(Obj{{"messages", messages}})}});
+            state["requests"] = inputs;
+            designTurn({{"state", state}, {"answer", answer}});
+        },
+        true);
     tip(QString("模型正在处理 %1    ·    第 %2 轮")
             .arg(stageLabel(state.value("stage").toString()))
             .arg(state.value("round").toInt()));
@@ -349,6 +443,14 @@ void Workspace::installDesign(Obj state) {
     next.remove("methodNote");
     state["completed"] = stamp();
     next["designer"] = state;
+    auto sources = next.value("sources").toArray();
+    for (auto item : state.value("retrieval").toObject()["items"].toArray()) {
+        const auto id = item.toObject()["id"].toString();
+        if (!id.isEmpty() && !sources.contains(id))
+            sources.append(id);
+    }
+    if (!sources.isEmpty())
+        next["sources"] = sources;
     if (trial.contains("study")) {
         auto study = trial.value("study").toObject();
         auto selected = state.value("selection").toObject()["index"].toInt();
@@ -389,12 +491,23 @@ void Workspace::designRecord(const Obj& state, bool pending) {
                        pending ? "warnText" : "status");
     trace->setObjectName("designTrace");
     panel->addWidget(trace);
+    if (state.contains("concept"))
+        panel->addWidget(label("研究构想 · 尚未模拟\n" + state["concept"].toString(), "body"));
+    auto search = state.value("retrieval").toObject();
+    if (!search.isEmpty()) {
+        panel->addWidget(label(search["note"].toString(), "micro"));
+        for (auto item : search["items"].toArray()) {
+            auto r = item.toObject();
+            panel->addWidget(label(r["id"].toString() + "   " + r["year"].toString() + "   " +
+                                       r["title"].toString() + "   " + r["doi"].toString(),
+                                   "micro"));
+        }
+    }
     for (auto line : state.value("notices").toArray())
         panel->addWidget(label(line.toString(), "micro"));
     auto proposal = state.value("proposal").toObject();
     if (!proposal.isEmpty()) {
-        const auto method =
-            catalog::get(pending ? target.value("profile").toString() : cfg().value("profile").toString());
+        const auto method = catalog::resolve(pending ? target : cfg());
         QStringList fields;
         for (auto item : method.inputs)
             fields << item.name + " " + asText(target.value(item.key)) + " " + item.unit;

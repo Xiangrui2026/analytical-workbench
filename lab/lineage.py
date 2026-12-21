@@ -12,6 +12,10 @@ EXECUTION_CONTRACT = "cp-method/3"
 ROOT = Path(__file__).resolve().parent
 SOURCES = (
     "catalog.json",
+    "assays.py",
+    "assay_plan.py",
+    "assay_design.py",
+    "assay_readings.py",
     "profile.json",
     "protocol.py",
     "simulation.py",

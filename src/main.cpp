@@ -45,6 +45,15 @@ int main(int argc, char** argv) {
             tools.show();
             return app.exec();
         }
+        if (args.size() == 3 && (args.at(1) == "--assay-example" || args.at(1) == "--assay-test")) {
+            QDir dir(args.at(2));
+            if (dir.exists() || !dir.mkpath("."))
+                return 2;
+            Workspace w(dir.absolutePath());
+            w.show();
+            app.processEvents();
+            return w.assayExample(dir.absolutePath(), args.at(1) == "--assay-test") ? 0 : 1;
+        }
         if (args.size() == 3 && args.at(1) == "--reopen-review") {
             QDir dir(args.at(2));
             if (!dir.exists("pilot.sqlite") || dir.exists("SOP-review.pdf") || dir.exists("02-review.png"))

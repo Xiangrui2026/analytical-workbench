@@ -1,11 +1,13 @@
 #include "workspace.h"
 
+#include <QDate>
 #include <QDesktopServices>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
@@ -37,8 +39,37 @@ QUrl chatUrl(QString root) {
     base.setPath(path);
     return base;
 }
+Arr paperRecords(const Obj& doc, bool cross, const QString& term) {
+    auto items =
+        cross ? doc.value("message").toObject()["items"].toArray() : doc.value("results").toArray();
+    Arr results;
+    for (auto v : items) {
+        Obj r = v.toObject();
+        auto title =
+            cross ? r.value("title").toArray().at(0).toString() : r.value("display_name").toString();
+        auto doi = doiOf(r[cross ? "DOI" : "doi"].toString());
+        auto year = cross ? r.value("issued").toObject()["date-parts"].toArray().at(0).toArray().at(0)
+                          : r.value("publication_year");
+        auto url = doi.isEmpty() ? r[cross ? "URL" : "id"].toString() : "https://doi.org/" + doi;
+        if (title.isEmpty() || !safeAddress(QUrl(url)))
+            continue;
+        results.append(Obj{{"title", title.left(800)},
+                           {"doi", doi},
+                           {"year", asText(year)},
+                           {"url", url},
+                           {"level", "联网题录 · 未核实全文"},
+                           {"kind", cross ? "Crossref" : "OpenAlex"},
+                           {"query", term},
+                           {"retrieved", stamp()}});
+        if (results.size() >= 12)
+            break;
+    }
+
+    return results;
+}
 } // namespace
-void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void(Obj)> done) {
+void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void(Obj)> done,
+                        std::function<void(QString)> fallback, bool designRequest) {
     if (activeReply || lab.busy() || running)
         return;
     if (!safeAddress(req.url()))
@@ -46,11 +77,12 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    req.setRawHeader("User-Agent", "ChemPilot/0.6 (analytical research desktop)");
+    req.setRawHeader("User-Agent", "ChemPilot/0.7 (analytical research desktop)");
     req.setRawHeader("Accept", "application/json");
     req.setTransferTimeout(post.isEmpty() ? 22000 : 90000);
     bool enable = nextButton->isEnabled();
     busy(true);
+    webActivity(!post.isEmpty(), designRequest);
     tip("正在等待所选服务响应…");
     auto r = post.isEmpty() ? web.get(req) : web.post(req, post);
     activeReply = r;
@@ -62,32 +94,42 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
             r->abort();
         }
     });
-    connect(r, &QNetworkReply::finished, this, [this, r, bytes, done, enable] {
+    connect(r, &QNetworkReply::finished, this, [this, r, bytes, done, enable, fallback, designRequest] {
         r->deleteLater();
         activeReply = nullptr;
         busy(false);
         nextButton->setEnabled(enable);
         auto code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (r->property("oversize").toBool()) {
-            tip("响应过大，已停止读取。", true);
-            return;
-        }
-        if (r->error() == QNetworkReply::OperationCanceledError) {
-            tip("请求已取消。");
-            return;
-        }
+        auto failed = [&](QString why, bool cancelled = false) {
+            guard([&] {
+                if (fallback && !cancelled)
+                    fallback(why);
+                else
+                    webProblem(why, designRequest, cancelled);
+            });
+        };
+        if (r->property("oversize").toBool())
+            return failed("响应过大，已停止读取。可缩小本次任务范围。");
+        if (r->error() == QNetworkReply::OperationCanceledError)
+            return failed("已取消本次请求。", true);
+        if (r->error() == QNetworkReply::TimeoutError)
+            return failed("等待服务响应超时。请检查网络或稍后重试。");
         if (code < 200 || code > 299 || r->error() != QNetworkReply::NoError) {
-            QString reason = code == 401 || code == 403 ? "请自行检查密钥与访问权限。"
-                             : code == 429
-                                 ? "请求频率或额度受限。"
-                                 : (code >= 300 && code < 400 ? "为保护密钥，未自动跳转，请检查服务地址。"
-                                                              : "检查网络、服务地址和模型名称。");
-            errorText = QString("请求未完成，HTTP %1。").arg(code) + reason;
-            tip(errorText, true);
-            return;
+            if (!code)
+                return failed("未能连接到服务。请检查网络、证书与服务地址。");
+            QString reason = code == 401 || code == 403  ? "请在设置中检查密钥与访问权限。"
+                             : code == 402               ? "服务额度不足，请检查账户余额。"
+                             : code == 429               ? "请求频率或额度受限，请稍后重试。"
+                             : code >= 500               ? "服务暂时不可用，请稍后重试。"
+                             : code >= 300 && code < 400 ? "为保护密钥，未自动跳转，请检查服务地址。"
+                                                         : "请检查服务地址、请求格式和模型名称。";
+            return failed(QString("HTTP %1 · ").arg(code) + reason);
         }
         bytes->append(r->readAll());
-        guard([&] { done(parse(*bytes)); });
+        auto doc = QJsonDocument::fromJson(*bytes);
+        if (!doc.isObject())
+            return failed("服务未返回有效 JSON，请核对接口地址和服务状态。");
+        guard([&] { done(doc.object()); });
     });
 }
 void Workspace::lookup(QString local) {
@@ -107,33 +149,60 @@ void Workspace::lookup(QString local) {
     url.setQuery(args);
     auto term = query.trimmed();
     sendWeb(QNetworkRequest(url), {}, [this, cross, term](Obj doc) {
-        auto items =
-            cross ? doc.value("message").toObject()["items"].toArray() : doc.value("results").toArray();
-        results = Arr();
-        for (auto v : items) {
-            Obj r = v.toObject();
-            auto title =
-                cross ? r.value("title").toArray().at(0).toString() : r.value("display_name").toString();
-            auto doi = doiOf(r[cross ? "DOI" : "doi"].toString());
-            auto year = cross ? r.value("issued").toObject()["date-parts"].toArray().at(0).toArray().at(0)
-                              : r.value("publication_year");
-            auto url = doi.isEmpty() ? r[cross ? "URL" : "id"].toString() : "https://doi.org/" + doi;
-            if (title.isEmpty() || !safeAddress(QUrl(url)))
-                continue;
-            results.append(Obj{{"title", title.left(800)},
-                               {"doi", doi},
-                               {"year", asText(year)},
-                               {"url", url},
-                               {"level", "联网题录 · 未核实全文"},
-                               {"kind", cross ? "Crossref" : "OpenAlex"},
-                               {"query", term},
-                               {"retrieved", stamp()}});
-            if (results.size() >= 10)
-                break;
-        }
+        results = paperRecords(doc, cross, term);
         message = QString("返回 %1 条题录。请核对出版页与实际适用范围。").arg(results.size());
         render(10);
     });
+}
+void Workspace::findDesignPapers(const QString& term) {
+    auto finish = [this, term](QString note, Arr papers = {}) {
+        startDesign(true, Obj{{"service", "Crossref"},
+                              {"query", term},
+                              {"at", stamp()},
+                              {"items", papers},
+                              {"note", note}});
+    };
+    if (term.isEmpty()) {
+        finish("未提取到检索词，本轮直接设计。");
+        return;
+    }
+    QUrl url(testing && !testSearchUrl.isEmpty() ? testSearchUrl : "https://api.crossref.org/works");
+    QUrlQuery args;
+    args.addQueryItem("query.bibliographic", term);
+    args.addQueryItem("rows", "12");
+    args.addQueryItem("select", "DOI,title,issued");
+    url.setQuery(args);
+    sendWeb(
+        QNetworkRequest(url), {},
+        [this, term, finish](Obj doc) {
+            Arr papers;
+            QSet<QString> seen;
+            auto found = paperRecords(doc, true, term);
+            // Within Crossref's top matches, prefer recent titles. These are leads, not verified evidence.
+            for (int pass = 0; pass < 2 && papers.size() < 4; ++pass) {
+                for (auto item : found) {
+                    auto paper = item.toObject();
+                    auto doi = paper["doi"].toString();
+                    int year = paper["year"].toString().toInt();
+                    if (doi.isEmpty() || seen.contains(doi) || year > QDate::currentDate().year() ||
+                        (pass == 0 && year < QDate::currentDate().year() - 4))
+                        continue;
+                    seen.insert(doi);
+                    auto id = db.addPaper(paper);
+                    paper["id"] = id;
+                    papers.append(paper);
+                    if (papers.size() == 4)
+                        break;
+                }
+            }
+            finish(papers.isEmpty()
+                       ? QString("未找到可核对 DOI 的题录，本轮直接设计。")
+                       : QString("Crossref 检索到 %1 条题录，已按 DOI 保存。未核全文，仅作线索。")
+                             .arg(papers.size()),
+                   papers);
+        },
+        [finish](QString why) { finish(why + "，已转为直接设计。"); });
+    tip("正在按检索词查找论文，随后自动设计…");
 }
 void Workspace::linkPaper(Obj paper) {
     auto id = paper.value("id").toString();
@@ -261,7 +330,7 @@ void Workspace::sourcePage() {
                         })}));
     tip("题录按 DOI 去重。项目引用将随报告归档。");
 }
-void Workspace::modelChat(const Arr& messages, std::function<void(QString)> accept) {
+void Workspace::modelChat(const Arr& messages, std::function<void(QString)> accept, bool designRequest) {
     if (model.trimmed().isEmpty() || messages.isEmpty())
         throw std::runtime_error("请检查模型名称和设计请求。");
     auto address = chatUrl(endpoint);
@@ -278,17 +347,21 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
         payload["response_format"] = Obj{{"type", "json_object"}};
         payload["thinking"] = Obj{{"type", "disabled"}};
     }
-    sendWeb(r, json(payload), [this, accept](Obj doc) {
-        const auto choices = doc.value("choices").toArray();
-        if (choices.isEmpty())
-            throw std::runtime_error("接口未返回候选，已暂停。");
-        const auto text =
-            choices.first().toObject().value("message").toObject().value("content").toString();
-        if (text.trimmed().isEmpty() || text.size() > 18000 ||
-            (!token.isEmpty() && token.size() > 5 && text.contains(token)))
-            throw std::runtime_error("模型响应缺失、超长或含密钥，未采用。");
-        accept(text);
-    });
+    sendWeb(
+        r, json(payload),
+        [this, accept, designRequest](Obj doc) {
+            const auto choices = doc.value("choices").toArray();
+            if (choices.isEmpty())
+                return webProblem("接口未返回模型回复。请检查模型与接口是否兼容。", designRequest);
+            const auto text =
+                choices.first().toObject().value("message").toObject().value("content").toString();
+            if (text.trimmed().isEmpty() || text.size() > 18000 ||
+                (!token.isEmpty() && token.size() > 5 && text.contains(token)))
+                return webProblem("模型回复为空、超长或含密钥，未采用。可检查模型设置后重试。",
+                                  designRequest);
+            accept(text);
+        },
+        {}, designRequest);
 }
 void Workspace::aiPage() {
     auto l = card(body, "服务配置", "密码框内容只在本次会话中使用。切换提供商或更改地址会清空密钥。");
