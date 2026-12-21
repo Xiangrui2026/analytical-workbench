@@ -1,0 +1,177 @@
+#include "workspace.h"
+#include "report.h"
+#include <QDesktopServices>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHeaderView>
+#include <QJsonDocument>
+#include <QScrollBar>
+#include <QTimer>
+#include <QUrl>
+#include <stdexcept>
+using namespace ui;
+namespace {
+bool manual(const Obj& p){
+    return p.value("config").toObject()["titMode"]=="manual"&&!p.value("design").toObject()["manual"].toArray().isEmpty();
+}
+void runTable(QVBoxLayout* l,const Arr& runs,std::function<void(int)> show){
+    if(runs.isEmpty())return;
+    QStringList headers={"重复","状态"};auto observations=runs.first().toObject()["observations"].toArray();
+    for(auto v:observations){auto o=v.toObject();headers<<asText(o.value("name"))+" / "+asText(o.value("unit"));}
+    auto t=table(headers,runs.size(),6);
+    int i=0;
+    for(auto v:runs){
+        auto r=v.toObject();QStringList items{QString("%1").arg(i+1,2,10,QChar('0')),r.value("ok").toBool()?"通过":"复核"};
+        for(auto s:r.value("observations").toArray())items<<showNumber(s.toObject()["value"],7);
+        populate(t,i++,items);
+    }
+    t->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+    t->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+    for(int col=2;col<headers.size();col++)t->horizontalHeaderItem(col)->setToolTip(headers[col]);
+    l->addWidget(t);
+    QObject::connect(t,&QTableWidget::cellDoubleClicked,t,[show](int r,int){show(r);});
+    t->scrollToBottom();
+}
+}
+
+void Workspace::batchPage(){
+    auto c=cfg(),approval=p.value("approval").toObject();auto runs=p.value("runs").toArray();
+    int n=c.value("n").toInt(),count=runs.size();bool ended=p.contains("summary");
+    auto l=card(body);progress=new QProgressBar;progress->setRange(0,n);progress->setValue(count);progress->setTextVisible(false);
+    progress->setFixedHeight(10);
+    l->addWidget(row({label(QString("正式测定    %1 / %2").arg(count).arg(n),"heading"),
+        badge(ended?"已结束":running?"进行中":count?"可继续":"等待开始",running?"good":"neutral")}));
+    l->addWidget(progress);
+    l->addWidget(label("样品 "+asText(c.value("sample"))+"    ·    方案 "+approval.value("hash").toString().left(12)+"    ·    配液批次 "+p.value("prep").toObject()["ticket"].toString().left(8),"muted"));
+    if(manual(p)&&!ended&&count<n){
+        auto input=card(body,"第 "+QString::number(count+1)+" 次人工滴定","独立核查净耗的目标为 8 mL。加标当量为 2 mL 名义工作液。必须逐次录入。");
+        labsheet(input,"batch",1);
+    }
+    if(!runs.isEmpty()){
+        auto record=card(body,"已保存的测定","双击任一行查看当次原始数据。");
+        runTable(record,runs,[this,runs](int r){
+            dialogText(this,"第 "+QString::number(r+1)+" 次原始数据",QString::fromUtf8(QJsonDocument(runs.at(r).toObject()).toJson()));
+        });
+        auto last=runs.last().toObject();record->addWidget(curves(last));record->addWidget(readings(last));
+    }else{
+        auto info=card(body,"执行顺序");
+        int index=1;
+        for(const auto& line:QStringList{"检查审批指纹和备料记录，校准虚拟仪器。","分别采集各条路径的样品、空白和独立核查读数。","对每次读数做质控。发现异常时冻结批次。","计算平行精密度、分档和复核结果，自动归档 PDF、CSV 和原始记录。"}){
+            info->addWidget(row({badge(QString::number(index++),"neutral"),label(line)}));
+        }
+        info->addWidget(row({button("查看完整 SOP",[this]{dialogText(this,"批次操作",report::steps(p).join("\n\n"));},"ghost","file"),nullptr}));
+    }
+    tip("暂停在当前重复完成后生效。停止会放弃尚未完成的读数。");
+    if(ended)action("查看报告",[this]{go(7);});
+    else if(running){
+        action(paused?"等待暂停":"暂停",[this]{
+            paused=true;nextButton->setText("等待暂停");nextButton->setEnabled(false);
+            tip("本次完成后暂停。");
+        },!paused,"");
+    }else action(count>=n?"继续数据处理":manual(p)?"保存本次读数":count?"继续执行":"开始自动测定",[this]{batch();},true,"play");
+}
+
+void Workspace::batch(){
+    if(running||lab.busy())return;
+    if(p.contains("draft")||reached(p)!=6||p.value("approval").toObject()["hash"].toString()!=methodHash(p))
+        throw std::runtime_error("审批记录与当前方案不一致，请重新确认。");
+    if(!p.contains("batchId"))remember("batchId",uid(),"建立正式模拟批次");
+    auto existing=p.value("runs").toArray();
+    if(existing.size()>=cfg()["n"].toInt()||(!existing.isEmpty()&&!existing.last().toObject()["ok"].toBool())){
+        finishBatch();return;
+    }
+    if(manual(p))manualRows(1);
+    running=true;paused=false;
+    action("暂停",[this]{paused=true;nextButton->setText("等待暂停");nextButton->setEnabled(false);tip("本次完成后暂停。");},true,"");
+    queueOne();
+}
+void Workspace::queueOne(){
+    if(!running||lab.busy())return;
+    if(paused){
+        running=false;paused=false;busy(false);logEvent(p,"按重复边界暂停");save();render(6);return;
+    }
+    int index=p.value("runs").toArray().size();
+    if(index>=cfg()["n"].toInt())return finishBatch();
+    Obj args{{"index",index}};
+    if(manual(p))args["manual"]=manualRows(1).at(0);
+    tip(QString("正在测定第 %1 份分样…").arg(index+1));
+    auto key=p.value("batchId").toString()+"/"+QString::number(index);
+    request("batch",args,[this,index,key](Obj out){
+        if(!running)return;
+        Arr runs=p.value("runs").toArray();
+        if(runs.size()!=index||out.value("index").toInt()!=index||out.value("stage")!="batch")throw std::runtime_error("运行序号冲突。");
+        out["at"]=stamp();out["runId"]=key;
+        runs.append(out);remember("runs",runs,QString("完成第 %1 次测定").arg(index+1));
+        if(!out.value("ok").toBool()||runs.size()>=cfg()["n"].toInt())return finishBatch();
+        if(manual(p)||paused){
+            running=false;paused=false;busy(false);logEvent(p,"读数已保存，等待继续");save();render(6);return;
+        }
+        render(6);busy(true);
+        QTimer::singleShot(testing?1:450,this,[this,key]{
+            if(!running||p.value("runs").toArray().isEmpty()||p.value("runs").toArray().last().toObject()["runId"]!=key)return;
+            guard([this]{queueOne();});
+        });
+    });
+}
+void Workspace::finishBatch(){
+    running=false;paused=false;busy(false);
+    request("summarize",{{"runs",p.value("runs")}},[this](Obj out){
+        if(out.contains("diagnosis"))p["diagnosis"]=out.value("diagnosis");
+        p["frozenAt"]=stamp();
+        remember("summary",out.value("summary"),out.value("summary").toObject()["ok"].toBool()?"数据处理完成":"质控异常，冻结当前批次");
+        finishReport();
+    });
+}
+void Workspace::finishReport(){
+    try{
+        auto path=db.path+"/reports/"+p.value("id").toString()+"/"+p.value("batchId").toString();
+        lastExport=report::exportBundle(db,p,path);
+        remember("file",lastExport,"自动归档 PDF、读数和证据快照");render(7);
+    }catch(const std::exception& e){render(7);warn(QString("批次已保存，报告写入失败。请另选存储位置。\n")+QString::fromUtf8(e.what()));}
+}
+void Workspace::saveAs(){
+    auto dir=QFileDialog::getExistingDirectory(this,"选择导出目录");
+    if(dir.isEmpty())return;
+    auto path=dir+"/ChemPilot-"+p.value("batchId").toString().left(8)+"-"+uid().left(5);
+    lastExport=report::exportBundle(db,p,path);
+    if(!QFileInfo::exists(p.value("file").toString()))remember("file",lastExport,"重新导出报告");
+    message="已保存到 "+path;render(7);
+}
+void Workspace::nextBatch(){
+    if(!testing&&!confirm(this,"建立下一批","保留本批结果与报告。新版本使用不同随机流，重新备料、验证并确认后执行。","建立新批"))return;
+    draft("seed",cfg()["seed"].toInt()%1999999999+1);makeDesign(2);
+}
+void Workspace::reportPage(){
+    auto s=p.value("summary").toObject();auto runs=p.value("runs").toArray();
+    bool ok=s.value("ok").toBool()&&runs.size()==cfg()["n"].toInt();
+    auto banner=card(body,{},{} ,ok?"mint":"warning");
+    banner->addWidget(row({label(ok?"模拟批次完成":"质控异常，结果冻结","heading"),
+        badge("仅供研究 · 未经实样验证",ok?"neutral":"warning")}));
+    auto file=p.value("file").toString();
+    banner->addWidget(label(cfg()["sample"].toString()+"    /    "+p.value("batchId").toString().left(12)+"    /    "+
+                            QString::number(runs.size())+" 次已记录","muted"));
+    if(QFileInfo::exists(file)){
+        banner->addWidget(row({button("打开 PDF",[this,file]{
+           if(!QDesktopServices::openUrl(QUrl::fromLocalFile(file)))warn("无法启动 PDF 阅读器。");
+        },"secondary","file"),button("查看归档文件",[file]{QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(file).absolutePath()));}),
+        button("导出至…",[this]{saveAs();},"ghost","download"),nullptr}));
+    }else banner->addWidget(row({button("重新生成归档",[this]{finishReport();}),button("另存报告",[this]{saveAs();}),nullptr}));
+    auto l=card(body,"测定汇总","定性仅表明该方法下的信号响应。半定量区间沿用该行单位。主目标单独判断阈值。");
+    l->addWidget(stats(s));
+    l->addWidget(label("u* 为示例标准不确定度，含平行分量及假设的共用分量。单次读数不估计重复性。该报告不能作为合规结论。","muted"));
+    if(!ok){l->addWidget(label(strings(s.value("failures").toArray()).join("  ·  "),"warnText"));diagnostics(l,p.value("diagnosis").toObject());}
+    if(p.contains("photo")){
+        auto ph=p.value("photo").toObject();
+        auto link=card(body,"图像快检记录",asText(ph.value("source"))+" · 独立记录，未并入模拟均值");link->addWidget(label(ph.value("result").toString()));
+    }
+    auto raw=card(body,"逐次读数","双击表格行可查看完整 JSON 文件中的该次记录。");
+    runTable(raw,runs,[this,runs](int i){dialogText(this,"原始读数",QString::fromUtf8(QJsonDocument(runs.at(i).toObject()).toJson()));});
+    auto chosen=select({});for(int i=0;i<runs.size();++i)chosen->addItem(QString("重复 %1").arg(i+1));
+    chosen->setCurrentIndex(qBound(0,selectedRun,int(runs.size())-1));chosen->setMaximumWidth(218);
+    raw->addWidget(chosen);auto selected=runs.at(chosen->currentIndex()).toObject();
+    raw->addWidget(curves(selected));raw->addWidget(readings(selected));
+    connect(chosen,&QComboBox::activated,chosen,[this](int i){selectedRun=i;int y=scroll->verticalScrollBar()->value();render(7);
+        QTimer::singleShot(0,this,[this,y]{scroll->verticalScrollBar()->setValue(y);});});
+    tip("已保存原始曲线、判据、仪器配置、审批和引用。");
+    action("建立下一批",[this]{nextBatch();},true,"plus");
+}

@@ -37,7 +37,7 @@ QString decision(chem::Decision d) {
 }
 }
 
-Window::Window() {
+Window::Window(std::function<void(QJsonObject,QImage)> attach,double limit,double guard) {
     setWindowTitle("ChemPilot  ·  分析化学工作台");
     setMinimumSize(960,680); resize(1180,810);
     setStyleSheet(R"(
@@ -62,6 +62,21 @@ Window::Window() {
     mode=new QComboBox; mode->addItems({"手机比色","虚拟滴定仪","虚拟 UV-Vis"});
     mode->setMinimumWidth(170);top->addWidget(mode); top->addStretch();
     source=label(top,"","hint");
+    if(attach){
+        auto btn=action(top,"写入当前项目");
+        connect(btn,&QPushButton::clicked,this,[this,attach]{
+            if(mode->currentIndex()!=0||!plot->line||!std::any_of(photo->regions.begin(),photo->regions.end(),[](const Region& r){return r.concentration<0;})){
+                notice->setText("请在手机比色中完成有效校准，并选取未知样。");return;
+            }
+            QStringList samples;
+            for(int i=0;i<table->rowCount();++i)
+                if(table->item(i,0)->text()=="未知样")samples<<table->item(i,4)->text()+" mg/L · "+table->item(i,5)->text();
+            QJsonObject data{{"source",photoOrigin},{"imageDigest",photoDigest},
+                {"parameters",QJsonArray::fromStringList(parameters)},{"records",QJsonArray::fromStringList(records)},
+                {"result",result->text()+"    "+samples.join(" / ")}};
+            attach(data,photo->image);
+        });
+    }
     auto* csv=action(top,"导出 CSV");
     auto* pdf=action(top,"导出 PDF 草稿");pdf->setObjectName("primary");
     auto* columns=new QHBoxLayout; columns->setSpacing(14);base->addLayout(columns,1);
@@ -96,8 +111,8 @@ Window::Window() {
     }
     auto* gates=new QHBoxLayout;color->addLayout(gates);
     auto* a=new QVBoxLayout; auto* b=new QVBoxLayout;gates->addLayout(a); gates->addLayout(b);
-    label(a,"阈值  mg/L"); threshold=number(a,25,0,1e6,3);
-    label(b,"复测半宽  mg/L"); margin=number(b,3,0,1e6,3);
+    label(a,"阈值  mg/L"); threshold=number(a,limit,0,1e6,3);
+    label(b,"复测半宽  mg/L"); margin=number(b,guard,0,1e6,3);
     label(color,"使用加权 RGB 均值比的负对数。阈值和半宽由用户设定，仅用于演示分流。","hint");
 
     auto controls=[&](auto& items,QString heading,QStringList labels,std::array<double,4> init,

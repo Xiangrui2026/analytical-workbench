@@ -1,0 +1,90 @@
+[
+  {
+    "sku": "fe",
+    "name": "Fe(III) 母液 400 mg/L",
+    "qty": 6000,
+    "unit": "mL",
+    "strength": "400 mg/L"
+  },
+  {
+    "sku": "fekit",
+    "name": "硫氰酸盐显色包",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "feref",
+    "name": "Fe(III) 独立核查液",
+    "qty": 6000,
+    "unit": "mL"
+  },
+  {
+    "sku": "cu",
+    "name": "可显色铜 母液 20 mg/L",
+    "qty": 6000,
+    "unit": "mL",
+    "strength": "20 mg/L"
+  },
+  {
+    "sku": "cukit",
+    "name": "双喹啉甲酸显色包",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "curef",
+    "name": "可显色铜 独立核查液",
+    "qty": 6000,
+    "unit": "mL"
+  },
+  {
+    "sku": "edta",
+    "name": "EDTA 母液 100 mmol/L",
+    "qty": 6000,
+    "unit": "mL",
+    "strength": "100 mmol/L"
+  },
+  {
+    "sku": "edtaref",
+    "name": "独立核查与加标包 · EDTA",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "ph10",
+    "name": "硬度缓冲与指示剂包",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "ph12",
+    "name": "钙选择性缓冲与指示剂包",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "negative",
+    "name": "阴性模拟基质对照",
+    "qty": 3000,
+    "unit": "份"
+  },
+  {
+    "sku": "water",
+    "name": "稀释用水",
+    "qty": 200000,
+    "unit": "mL"
+  },
+  {
+    "sku": "naoh",
+    "name": "NaOH 母液 1000 mmol/L",
+    "qty": 6000,
+    "unit": "mL",
+    "strength": "1000 mmol/L"
+  },
+  {
+    "sku": "naohref",
+    "name": "独立核查与加标包 · NaOH",
+    "qty": 3000,
+    "unit": "份"
+  }
+]

@@ -1,6 +1,7 @@
 #pragma once
 #include "plots.h"
 #include <QMainWindow>
+#include <QJsonObject>
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -10,7 +11,7 @@ class QTableWidget;
 
 class Window : public QMainWindow {
 public:
-    Window();
+    explicit Window(std::function<void(QJsonObject,QImage)> attach={},double limit=25,double guard=3);
     bool selfTest(const QString& folder);
     bool exportDemo(const QString& folder) const;
 private:

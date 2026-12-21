@@ -1,0 +1,217 @@
+"""Measurement chain, independent controls, repeatability and guard decisions."""
+from __future__ import annotations
+from math import sqrt
+from statistics import fmean, stdev
+from protocol import channels, plan, LABEL, UNITS, CA, MG, CACO3, UV, TIT, truth
+from instruments import fault, manual_titration, optics, prepare, stream, titrate, noise_scale
+
+
+def challenge(c, stage, index):
+    """Assigned synthetic samples, independent of calibration points.
+
+    Values are held out from the controller and used after reconstruction for scoring.
+    """
+    if stage != "verify":
+        return c
+    frac = (.16, .39, .72)[index]
+    v = (3.5, 7.1, 12.8)[index] / c["aliquot"]
+    return c | dict(fe=80*frac*c["dilution"], cu=4*frac*c["dilution"],
+                    acid=v*c["titrant"], ca=.62*v*c["edta"]*CA, mg=.38*v*c["edta"]*MG)
+
+
+def titration_panel(c, stage, idx, b, prep, manual, retain):
+    typ = "naoh" if b=="acid" else "edta"
+    row = next(r for r in prep["rows"] if r["key"]==typ)
+    nominal = row["target"]
+    use = row["use"]
+    actual = row["calculated"] if row["origin"]=="SIMULATED" else use
+    if fault(c,stage,"stock"):
+        actual *= 1.001 if "stock" in c["actions"] else 1.12
+    equivalent = {"total":CACO3, "acid":1., "ca":CA}[b]
+    molar = truth(c,b)/equivalent
+    frac = (c["ca"]/CA)/molar if b=="total" and molar else 1.
+    std = nominal*8/c["aliquot"]
+    add = nominal*2/c["aliquot"]
+    def observation(role, level):
+        if manual is not None:
+            return manual_titration(manual, b+"_"+role)
+        if role != "reference":
+            if fault(c,stage,"matrix"):
+                level *= .995 if "matrix" in c["actions"] else .83
+            if fault(c,stage,"interferent") or fault(c,stage,"unknown"):
+                level += nominal/c["aliquot"] * (.01 if "interferent" in c["actions"] and not fault(c,stage,"unknown") else 1.)
+        return titrate(c,stage,idx,b,role,level,frac if role!="reference" else (.67 if b=="total" else 1.),
+                       actual,retain)
+    raw = [observation("sample",molar), observation("reference",std)]
+    if c["spike"]:
+        raw.append(observation("spike",molar+add))
+    def calc(x):
+        return x["net"]*use/c["aliquot"] if x["net"] is not None else None
+    out = [calc(x) for x in raw]
+    if None in out:
+        return dict(value=None,raw=raw,reason="达到 20 mL 时未识别可靠终点。")
+    return dict(value=out[0]*equivalent, raw=raw, refPct=out[1]*100/std,
+                recPct=(out[2]-out[0])*100/add if c["spike"] else None,
+                blank=max(r["blank"] for r in raw))
+
+
+def run(c, stage, index, prep, manual=None, retain=True):
+    if not prep or not prep["ok"]:
+        raise ValueError("先完成配液并确认标定值。")
+    if stage not in ("forecast", "pre", "verify", "batch"):
+        raise ValueError("无效的试验阶段。")
+    if not 0 <= index < (c["n"] if stage=="batch" else 3):
+        raise ValueError("重复序号无效。")
+    if stage!="forecast" and c["titMode"]=="manual" and any(b in TIT for b in channels(c)) and manual is None:
+        raise ValueError("人工滴定需录入当前重复的全部读数。")
+    level = challenge(c,stage,index)
+    observations, raw, qc = [], {}, []
+    def check(b,kind,label,value,criterion,ok):
+        qc.append(dict(branch=b, kind=kind, name=LABEL[b]+" · "+label, value=value,
+                       criterion=criterion, ok=bool(ok)))
+    def emit(b,value):
+        item = dict(id=b,name=LABEL[b], value=value,unit=UNITS[b])
+        if stage in ("verify","forecast"):
+            target = truth(level,b)
+            item["assigned"] = target
+            if value is not None and target:
+                item["errorPct"] = (value-target)/target*100
+                if stage=="verify":
+                    check(b,"assigned","留出水平偏差 / %",item["errorPct"],f"± {c['tolerance']:g}",
+                          abs(item["errorPct"])<=c["tolerance"])
+        observations.append(item)
+    for b in channels(c):
+        if b in UV:
+            data = optics(c,stage,index,b,level[b],prep,retain)
+            check(b,"curve","校准 R²",data["r2"],f"≥ {c['minR2']:g}",data["r2"]>=c["minR2"])
+            check(b,"blank","空白 / Abs",data["blank"],f"≤ {c['blank']:g}",data["blank"]<=c["blank"])
+            x = data["value"]/c["dilution"]
+            check(b,"range","反算 / mg/L",x,f"{data['low']:.3f}–{data['high']:.3f}",data["low"]<=x<=data["high"])
+            if data["scan"]:
+                peak = max(data["scan"],key=lambda p:p[1])[0]
+                check(b,"peak","峰位偏移 / nm",peak-UV[b][0],"± 6",abs(peak-UV[b][0])<=6)
+        else:
+            data = titration_panel(level,stage,index,b,prep,manual,retain)
+            check(b,"end","已读取终点",int(data["value"] is not None),"1",data["value"] is not None)
+            if data["value"] is not None:
+                check(b,"blank","空白 / mL",data["blank"],"≤ 0.05",data["blank"]<=.05)
+                check(b,"range","净耗 / mL",data["raw"][0]["net"],"0.5–19",.5<=data["raw"][0]["net"]<=19)
+        # Matched target-free negative matrix (not the reagent blank).
+        # User-chosen stress cases may be unrepresented in the matrix witness.
+        witness = stream(c,stage,index,b+".witness")
+        uv = b in UV
+        synthetic = uv or manual is None
+        if synthetic:
+            scale = noise_scale(c)
+            cross = witness.gauss(0,.12*scale)
+            if fault(c,stage,"interferent"):
+                cross += .2 if "interferent" in c["actions"] else 10.0
+            data["negativeMatrixPct"] = cross
+            check(b,"negative","阴性基质响应 / % FS",cross,"± 2",abs(cross)<=2)
+            if not uv:
+                drift = witness.gauss(0,.001*scale)
+                if fault(c,stage,"drift"):
+                    drift += .008 if "drift" in c["actions"] else .7
+                data["sensorReturn"] = drift
+                check(b,"return","回测偏移",drift,"± 0.02",abs(drift)<=.02)
+        raw[b]=data
+        if data["value"] is not None:
+            for field,name in [("refPct","独立核查 / %"),("recPct","加标回收 / %")]:
+                r = data.get(field)
+                if r is not None:
+                    check(b,field,name,r,f"100 ± {c['tolerance']:g}",abs(r-100)<=c["tolerance"])
+        emit(b,data["value"])
+    if "total" in raw:
+        total,ca = raw["total"]["value"],raw["ca"]["value"]
+        value = (total/CACO3-ca/CA)*MG if total is not None and ca is not None else None
+        emit("mg",value)
+        check("mg","difference","差量 / mg/L",value,"> 0.1",value is not None and value>.1)
+    traces=[]
+    for b,data in raw.items():
+        if b in UV:
+            traces.append(dict(name=LABEL[b]+" · 吸收光谱",x="波长 / nm",y="吸光度 / Abs",
+                               source=b, type="scan"))
+            traces.append(dict(name=LABEL[b]+" · 工作曲线",x="浓度 / mg/L",y="吸光度 / Abs",
+                               source=b,type="points"))
+        elif data["raw"][0]["trace"]:
+            traces.append(dict(name=LABEL[b]+" · 滴定",x="加液体积 / mL",y="pH" if b=="acid" else "游离金属响应 / pM",
+                               source=b,type="trace"))
+    return dict(origin="SIMULATED" if manual is None and prep["source"]=="SIMULATED" else "MIXED_UNVERIFIED",
+                stage=stage, index=index, observations=observations,raw=raw,qc=qc,traces=traces,
+                ok=all(r["ok"] for r in qc),seed=c["seed"], version="cp-lab/2")
+
+
+def summarize(c, runs):
+    if not runs:
+        raise ValueError("缺少读数。")
+    stage = runs[0]["stage"]
+    if any(r["index"]!=i or r["stage"]!=stage for i,r in enumerate(runs)):
+        raise ValueError("重复或不连续的试验记录。")
+    stats, failed, qc = [], [], []
+    for r in runs:
+        for q in r["qc"]:
+            if not q["ok"]:
+                failed.append(q["name"])
+    n=len(runs)
+    for b in list(channels(c))+(["mg"] if "total" in channels(c) else []):
+        items = [next(o for o in r["observations"] if o["id"]==b) for r in runs]
+        series = [o["value"] for o in items]
+        common=dict(id=b,name=LABEL[b],unit=UNITS[b],n=n)
+        if None in series:
+            stats.append(common|dict(mean=None,qual="无法判定",band="缺失",decision="复核",series=series))
+            continue
+        if stage=="verify":
+            errors = [o["errorPct"] for o in items]
+            stats.append(common|dict(mean=None,series=series,maxBias=max(map(abs,errors)),errors=errors))
+            continue
+        mean=fmean(series)
+        sd=stdev(series) if n>1 else None
+        rsd=100*sd/abs(mean) if n>1 and abs(mean)>1e-12 else None
+        if n>1:
+            q = dict(branch=b,kind="rsd",name=LABEL[b]+" · 平行 RSD / %",value=rsd,
+                     criterion=f"≤ {c['maxRsd']:g}",ok=rsd is not None and rsd<=c["maxRsd"])
+            qc.append(q)
+            if not q["ok"]:
+                failed.append(q["name"])
+        # Type A on paired differences retains covariance. Scenario Type B is
+        # shared across repeats and never divided by sqrt(n).
+        rel_shared = {"ideal":0,"precision":.001,"stress":.005}[c["scenario"]]
+        u = sqrt((sd or 0)**2/n + (mean*rel_shared)**2) if n>1 else None
+        high = c["threshold"] if b==channels(c)[0] else None
+        guard = max(c["guard"],2*u if u is not None else 0.)
+        decision = "未设阈值"
+        if high is not None:
+            decision = "临界复核" if abs(mean-high)<=guard else ("高侧确认" if mean>=high else "低侧")
+        if b in UV:
+            bounds=[UV[b][1]*x*c["dilution"] for x in (.1,.25,.5,.75,1.)]
+        else:
+            bounds=[0.,.5,1.,2.,4.,8.,16.,32.,64.,128.,256.,512.,1024.,2048.]
+        band=next((f"[{lo:g}, {hi:g})" for lo,hi in zip(bounds,bounds[1:]) if lo<=mean<hi), "区间边界")
+        stopped=any(not q["ok"] and (q["branch"]==b or b=="mg" and q["branch"] in ("ca","total"))
+                    for r in runs for q in r["qc"])
+        stopped=stopped or (n>1 and (rsd is None or rsd>c["maxRsd"]))
+        qual="支持响应" if mean>0 else "未见正响应"
+        if stopped:
+            qual,band,decision="无法判定","—","质控复核"
+        stats.append(common|dict(mean=mean,sd=sd,rsd=rsd,u=u,series=series,qual=qual,band=band,decision=decision))
+    cov=None
+    if "total" in channels(c) and n>1 and stage!="verify":
+        a,b=[next(t["series"] for t in stats if t["id"]==x) for x in ("total","ca")]
+        if None not in a+b:
+            cov=sum((x-fmean(a))*(y-fmean(b)) for x,y in zip(a,b))/(n-1)/CACO3/CA
+    return dict(stage=stage,ok=not failed and all(r["ok"] for r in runs),stats=stats,qc=qc,
+                failures=list(dict.fromkeys(failed)),n=n,covariance=cov)
+
+
+def campaign(c, stage, prep, manuals=None):
+    if not plan(c)["ok"]:
+        raise ValueError("请先处理方案中的硬约束。")
+    if stage not in ("pre","verify","forecast"):
+        raise ValueError("仅支持模拟、预实验与独立验证。")
+    count = 1 if stage=="forecast" else 3
+    if stage=="forecast":
+        prep = prepare(c,stage)
+    if manuals is not None and len(manuals)!=count:
+        raise ValueError("需按每次平行试验填写读数。")
+    runs=[run(c,stage,i,prep,manuals[i] if manuals else None) for i in range(count)]
+    return dict(runs=runs,summary=summarize(c,runs))

@@ -1,0 +1,35 @@
+id	title	use	url
+S01	NIST · 样本离散度	样本标准差与重复性	https://www.itl.nist.gov/div898/handbook/eda/section3/eda356.htm
+S02	IUPAC · Beer–Lambert law	吸光度与浓度、光程的关系	https://goldbook.iupac.org/terms/view/B00626
+S03	Chem1 · Acid-Base Titration	强酸强碱理想基准和当量附近行为	https://chem.libretexts.org/Bookshelves/General_Chemistry/Chem1_%28Lower%29/13%3A_Acid-Base_Equilibria/13.05%3A_Acid-Base_Titration
+S04	Harvey · Complexation Titrations	条件稳定常数与络合滴定原理	https://chem.libretexts.org/Bookshelves/Analytical_Chemistry/Analytical_Chemistry_2.1_by_David_Harvey/Analytical_Chemistry_2.1_%28Harvey%29/09%3A_Titrimetric_Methods/9.03%3A_Complexation_Titrations
+S05	NEMI · EPA 130.2 总硬度	EDTA 总硬度条件与限制	https://www.nemi.gov/methods/method_pdf/4684/
+S06	NEMI · 3500-Ca B	高 pH 下钙的选择性与共存物风险	https://www.nemi.gov/methods/method_summary/7402/
+S07	Hach · DR/4000 铜比色方法 8506 和 8026	可显色铜 560 nm 线索，仿真量程自行设定	https://cdn.hach.com/7FYZVWYB/at/9k7cnw83kc6v294kf573n7g/DR_4000_Copper_Methods_8506_and_8026.pdf
+S08	CIAAW · Abridged standard atomic weights	Ca、Mg 及 CaCO3 质量基准的近似换算	https://ciaaw.org/abridged-atomic-weights.htm
+S09	US EPA · Approved CWA methods	方法目录与适用形态线索	https://www.epa.gov/cwa-methods/approved-cwa-test-methods-inorganic-non-metals
+S10	US EPA · 365.1	磷的形态、样品前处理与范围	https://www.epa.gov/sites/default/files/2015-08/documents/method_365-1_1993.pdf
+S11	NEMI · 3500-Cu B	铜的新亚铜灵法检索卡	https://www.nemi.gov/methods/method_summary/7425/
+S12	NIST · Exact binomial confidence limits	审核模拟流程错误放行的单侧二项上界	https://itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbici.htm
+S13	Eurachem · Compliance assessment	决策阈值与不确定度、复核区	https://www.eurachem.org/index.php/publications/guides/uncertcompliance
+S14	USGS · Water hardness calculations	总硬度基准和单位复核	https://pubs.usgs.gov/sir/2010/5024/pdf/sir20105024_appendixes.pdf
+T01	OpenAI · Chat Completions	可选文字建议接口	https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+T02	OpenAI · GPT-4.1 mini	初始模型标识	https://developers.openai.com/api/docs/models/gpt-4.1-mini
+T03	DeepSeek · First API call	接入地址和模型标识	https://api-docs.deepseek.com/
+T04	DeepSeek · Create chat completion	消息结构	https://api-docs.deepseek.com/api/create-chat-completion
+T05	Crossref · REST API	文献元数据检索	https://www.crossref.org/documentation/retrieve-metadata/rest-api/
+T06	Crossref · Swagger	查询参数与字段	https://api.crossref.org/swagger-ui/index.html
+T07	OpenAlex · Searching	Works 检索与 DOI 跳转	https://help.openalex.org/api/searching/
+T08	Qt · QNetworkAccessManager	异步访问与本地模拟服务测试	https://doc.qt.io/qt-6/qnetworkaccessmanager.html
+T09	Qt · QPdfWriter	分页报告输出	https://doc.qt.io/qt-6/qpdfwriter.html
+T10	Qt · QProcess	隔离的本地虚拟仪器进程	https://doc.qt.io/qt-6/qprocess.html
+T11	Qt · QTextDocument	报告富文本排版参考	https://doc.qt.io/qt-6/qtextdocument.html
+T12	Python · zipfile	DOCX 解包与大小限制	https://docs.python.org/3/library/zipfile.html
+T13	pypdf · Extract text	PDF 本地文字提取和限制	https://pypdf.readthedocs.io/en/stable/user/extract-text.html
+T14	Qt · QSqlDatabase	SQLite 事务与本地数据库	https://doc.qt.io/qt-6/qsqldatabase.html
+T15	Qt · QSaveFile	输出文件提交保护	https://doc.qt.io/qt-6/qsavefile.html
+T16	Qt · QStandardPaths	平台数据目录	https://doc.qt.io/qt-6/qstandardpaths.html
+T17	Qt · Windows deployment	本机构建测试及运行库	https://doc.qt.io/qt-6/windows-deployment.html
+T18	OpenAIRE Graph	补充文献位置查询尝试	https://graph.openaire.eu/docs/next/access/quickstart/
+T19	PMC · Cloud service	公开研究资料归档位置	https://pmc.ncbi.nlm.nih.gov/tools/cloud/
+T20	Semantic Scholar · Graph API	补充查询全文公开位置	https://api.semanticscholar.org/api-docs/graph

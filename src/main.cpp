@@ -1,33 +1,52 @@
+
 #include "window.h"
+#include "workspace.h"
 #include <QApplication>
 #include <QDir>
 #include <QFontDatabase>
+#include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QMessageBox>
+#include <cstdio>
+#include <exception>
 
-int main(int argc,char** argv) {
+int main(int argc,char** argv){
     QApplication app(argc,argv);
-#ifdef Q_OS_WIN
-    if (app.platformName()=="offscreen") {
-        for (const auto& file : {"msyh.ttc","msyhbd.ttc","segoeui.ttf","seguisb.ttf"})
-            QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR")+"/Fonts/"+file);
-        app.setFont(QFont("Microsoft YaHei",10));
-    }
-#endif
     app.setApplicationName("ChemPilot");
-    app.setStyle("Fusion");
-    Window window;
-    const auto args=app.arguments();
-    if(args.size()==3 && args.at(1)=="--demo-output") {
-        QDir dir(args.at(2));
-        if(dir.exists() || !dir.mkpath(".")) return 2;
-        window.show();
-        QApplication::processEvents();
-        return window.exportDemo(dir.absolutePath()) ? 0 : 1;
+    app.setOrganizationName("ChemPilot");
+    app.setApplicationVersion("0.2.0");app.setStyle("Fusion");
+#ifdef Q_OS_WIN
+    if(app.platformName()=="offscreen"){
+        for(const auto& file:{"msyh.ttc","msyhbd.ttc","segoeui.ttf","seguisb.ttf"})
+            QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR")+"/Fonts/"+file);
     }
-    if(app.arguments().contains("--self-test")) {
-        QTemporaryDir tmp;
-        return tmp.isValid() && window.selfTest(tmp.path()) ? 0 : 1;
+    app.setFont(QFont("Microsoft YaHei",10));
+#endif
+    const auto args=app.arguments();bool headless=app.platformName()=="offscreen";
+    try{
+        if(args.contains("--self-test")||args.contains("--demo-output")||args.contains("--tools")){
+            Window tools;
+            if(args.contains("--self-test")){QTemporaryDir tmp;return tmp.isValid()&&tools.selfTest(tmp.path())?0:1;}
+            if(args.size()==3&&args.at(1)=="--demo-output"){
+                QDir dir(args.at(2));if(dir.exists()||!dir.mkpath("."))return 2;
+                tools.show();app.processEvents();return tools.exportDemo(dir.absolutePath())?0:1;
+            }
+            tools.show();return app.exec();
+        }
+        if(args.contains("--workflow-test")||args.contains("--showcase")||args.contains("--network-test")){
+            QTemporaryDir tmp;if(!tmp.isValid())return 2;
+            bool capture=args.contains("--showcase");
+            if(capture&&(args.size()!=3||QDir(args.at(2)).exists()||!QDir().mkpath(args.at(2))))return 2;
+            auto path=capture?QDir(args.at(2)).absolutePath():tmp.path();
+            Workspace w(path);w.show();app.processEvents();
+            if(args.contains("--network-test"))return args.size()==3&&w.networkTest(args.at(2))?0:1;
+            return w.workflowTest(path,capture)?0:1;
+        }
+        QString path=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if(args.size()==3 && args.at(1)=="--data-dir")path=QDir(args.at(2)).absolutePath();
+        Workspace w(path);w.show();return app.exec();
+    }catch(const std::exception& e){
+        if(!headless)QMessageBox::critical(nullptr,"ChemPilot",QString::fromUtf8(e.what()));
+        fprintf(stderr,"%s\n",e.what());return 1;
     }
-    window.show();
-    return app.exec();
 }
