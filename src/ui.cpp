@@ -16,9 +16,111 @@
 namespace ui {
 QString css() {
     QFile f(":/data/theme.qss");
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return QString::fromUtf8(f.readAll());
+    QString base;
+    if (f.open(QIODevice::ReadOnly))
+        base = QString::fromUtf8(f.readAll());
+    return base + R"(
+        /* ChemPilot 0.8 Modern Light-Neutral Design System */
+        QMainWindow, QDialog, QWidget#root, QWidget#sheet, QScrollArea#bodyScroll, QScrollArea#bodyScroll > QWidget > QWidget {
+            background: #f5f7fa;
+        }
+        QWidget { color: #0f172a; font-size: 14px; }
+        QLabel#body { color: #334155; }
+        QLabel#muted { color: #64748b; font-size: 13px; }
+        QLabel#micro { color: #94a3b8; font-size: 12px; }
+        QLabel#kicker { color: #0d9488; font-weight: 700; font-size: 11px; letter-spacing: 0.8px; }
+        QLabel#title { color: #0f172a; font-weight: 700; font-size: 23px; }
+        QLabel#heading { color: #0f172a; font-size: 16px; font-weight: 700; }
+        QLabel#field { color: #475569; font-weight: 600; font-size: 12px; }
+        QLabel#metric { color: #0f172a; font-size: 22px; font-weight: 700; }
+        QLabel#warnText { color: #b45309; font-size: 13px; }
+        QLabel#status { color: #0f766e; font-size: 13px; font-weight: 600; }
+        QLabel#sideTitle { color: #94a3b8; font-size: 11px; font-weight: 700; padding-left: 10px; letter-spacing: 0.5px; }
+        QLabel#sideNote { color: #94a3b8; font-size: 11px; }
+
+        QFrame#sidebar { background: #f8fafc; border: none; border-right: 1px solid #e2e8f0; }
+        QFrame#sideRule { background: #e2e8f0; border: none; }
+        QFrame#bar { background: #ffffff; border: 0; border-bottom: 1px solid #f1f5f9; }
+        QFrame#stepperBar { background: #ffffff; border: 0; border-bottom: 1px solid #e2e8f0; }
+        QFrame#footer { background: #ffffff; border: 0; border-top: 1px solid #e2e8f0; }
+        QFrame#rule { background: #e2e8f0; border: none; }
+
+        QFrame#card, QFrame#stat { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }
+        QFrame#mint { background: #f4fbf9; border: 1px solid #c6eae2; border-radius: 12px; }
+        QFrame#warning { background: #fffbeb; border: 1px solid #fde68a; border-radius: 12px; }
+        QFrame#guide { background: #f0fdfa; border: 1px solid #ccfbf1; border-radius: 9px; }
+        QFrame#stepsStrip { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px; }
+
+        QLabel#good, QLabel#neutral, QLabel#warning, QLabel#purple { border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
+        QLabel#good { color: #0f766e; background: #ccfbf1; }
+        QLabel#neutral { color: #475569; background: #f1f5f9; }
+        QLabel#purple { color: #6d28d9; background: #f3e8ff; }
+        QLabel#warning { color: #b45309; background: #fef3c7; }
+
+        QPushButton { border-radius: 8px; font-weight: 600; padding: 7px 14px; min-height: 20px; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; }
+        QPushButton:hover { background: #f8fafc; border-color: #94a3b8; }
+        QPushButton:pressed { background: #f1f5f9; }
+        QPushButton#primary { background: #0d9488; border: 1px solid #0d9488; color: #ffffff; padding: 8px 18px; }
+        QPushButton#primary:hover { background: #0f766e; border-color: #0f766e; }
+        QPushButton#primary:pressed { background: #115e59; }
+        QPushButton#ghost { background: transparent; border: 1px solid transparent; color: #0f766e; }
+        QPushButton#ghost:hover { background: #f0fdfa; }
+        QPushButton#danger { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        QPushButton#danger:hover { background: #fee2e2; }
+        QPushButton:disabled, QPushButton#primary:disabled { color: #94a3b8; background: #f1f5f9; border: 1px solid #e2e8f0; }
+
+        QPushButton#nav, QPushButton#navOn {
+            padding: 4px 8px; text-align: center; border-radius: 9px; border: 1px solid transparent;
+            min-height: 22px; font-size: 12px; font-weight: 500; color: #475569; background: transparent;
+        }
+        QPushButton#navOn {
+            background: #e6f4f1; color: #0f766e; border: 1px solid #99f6e4; font-weight: 700;
+        }
+        QPushButton#tool, QPushButton#toolOn, QPushButton#projItem, QPushButton#projItemOn {
+            padding: 5px 10px; text-align: left; border-radius: 8px; border: 1px solid transparent;
+            min-height: 22px; font-size: 13px; font-weight: 500; color: #334155; background: transparent;
+        }
+        QPushButton#toolOn, QPushButton#projItemOn {
+            background: #e6f4f1; color: #0f766e; border: 1px solid #b7e4dc; font-weight: 700;
+        }
+        QPushButton#nav:disabled { color: #cbd5e1; background: transparent; border: none; }
+        QPushButton#nav:hover, QPushButton#tool:hover, QPushButton#projItem:hover { color: #0f172a; background: #eef2f6; }
+        QPushButton#navOn:hover, QPushButton#toolOn:hover, QPushButton#projItemOn:hover { color: #0f766e; background: #dcf2ed; }
+
+        QLineEdit, QPlainTextEdit, QTextEdit, QDoubleSpinBox, QSpinBox, QComboBox, QDateEdit {
+            background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 10px; min-height: 20px;
+            selection-background-color: #0d9488; selection-color: #ffffff; color: #0f172a;
+        }
+        QLineEdit:hover, QPlainTextEdit:hover, QDoubleSpinBox:hover, QComboBox:hover { border-color: #94a3b8; }
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus {
+            border-color: #0d9488; background: #ffffff;
+        }
+
+        QTableWidget { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; gridline-color: #f1f5f9; alternate-background-color: #f8fafc; selection-background-color: #ccfbf1; selection-color: #134e4a; font-size: 13px; }
+        QHeaderView::section { padding: 7px 6px; background: #f8fafc; color: #475569; font-size: 12px; font-weight: 600; border: none; border-bottom: 1px solid #e2e8f0; }
+        QTableWidget::item { padding: 4px 6px; border-bottom: 1px solid #f1f5f9; }
+
+        QScrollBar:vertical { background: transparent; width: 6px; margin: 2px 1px; }
+        QScrollBar::handle:vertical { background: #cbd5e1; min-height: 28px; border-radius: 3px; }
+        QScrollBar::handle:vertical:hover { background: #94a3b8; }
+        QScrollBar:horizontal { background: transparent; height: 6px; margin: 1px 2px; }
+        QScrollBar::handle:horizontal { background: #cbd5e1; min-width: 28px; border-radius: 3px; }
+
+        QPushButton#starterCard { text-align: left; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; color: #0f172a; font-weight: 500; font-size: 13px; }
+        QPushButton#starterCard:hover { background: #f0fdfa; border: 1px solid #0d9488; }
+        QPushButton#starterCard:pressed { background: #ccfbf1; }
+
+        QFrame#richBox { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 11px; }
+        QFrame#richBox[focused="true"] { border: 1.5px solid #0d9488; }
+        QFrame#richBar { background: #f8fafc; border: none; border-bottom: 1px solid #e2e8f0; border-top-left-radius: 10px; border-top-right-radius: 10px; }
+        QPushButton[richBtn="true"] { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 11px; padding: 3px 10px; min-height: 18px; font-size: 12px; font-weight: 600; color: #334155; }
+        QPushButton[richBtn="true"]:hover { background: #f0fdfa; border-color: #5eead4; color: #0f766e; }
+        QTextEdit[richInner="true"] { background: transparent; border: none; padding: 10px 14px; min-height: 165px; font-size: 14px; color: #0f172a; }
+        QTextEdit[richInner="true"]:focus { background: transparent; border: none; }
+
+        QFrame#taskActivity { background: #f0fdfa; border: none; border-bottom: 1px solid #99f6e4; }
+        QFrame#taskNotice { background: #fffbeb; border: none; border-bottom: 1px solid #fde68a; }
+    )";
 }
 namespace {
 template <class T> class ScrollSafe : public T {
@@ -32,37 +134,90 @@ QFont fontAt(int px, int weight = 500) {
     f.setWeight(QFont::Weight(weight));
     return f;
 }
+void drawAppMark(QPainter& p, const QRectF& box) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const double s = box.width();
+    const double r = s * 0.26;
+    QLinearGradient bg(box.topLeft(), box.bottomRight());
+    bg.setColorAt(0.0, QColor("#0f766e"));
+    bg.setColorAt(0.55, QColor("#0d9488"));
+    bg.setColorAt(1.0, QColor("#14b8a6"));
+    p.setPen(Qt::NoPen);
+    p.setBrush(bg);
+    p.drawRoundedRect(box, r, r);
+
+    // Subtle top-left glass sheen
+    QLinearGradient sheen(box.topLeft(), QPointF(box.left(), box.top() + s * 0.48));
+    sheen.setColorAt(0.0, QColor(255, 255, 255, 48));
+    sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.setBrush(sheen);
+    p.drawRoundedRect(box.adjusted(s * 0.04, s * 0.04, -s * 0.04, -s * 0.52), r * 0.85, r * 0.85);
+
+    auto pt = [&](double nx, double ny) { return QPointF(box.left() + nx * s, box.top() + ny * s); };
+
+    // Glowing liquid fill inside conical flask
+    QPainterPath liquid;
+    liquid.moveTo(pt(0.32, 0.62));
+    liquid.lineTo(pt(0.68, 0.62));
+    liquid.lineTo(pt(0.76, 0.77));
+    liquid.quadTo(pt(0.78, 0.83), pt(0.69, 0.83));
+    liquid.lineTo(pt(0.31, 0.83));
+    liquid.quadTo(pt(0.22, 0.83), pt(0.24, 0.77));
+    liquid.closeSubpath();
+    p.setBrush(QColor(167, 243, 208, 175));
+    p.drawPath(liquid);
+
+    // Flask outline
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor("#ffffff"), std::max(1.6, s * 0.062), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath flask;
+    flask.moveTo(pt(0.37, 0.22));
+    flask.lineTo(pt(0.63, 0.22));
+    flask.moveTo(pt(0.42, 0.22));
+    flask.lineTo(pt(0.42, 0.42));
+    flask.lineTo(pt(0.24, 0.76));
+    flask.quadTo(pt(0.21, 0.83), pt(0.30, 0.83));
+    flask.lineTo(pt(0.70, 0.83));
+    flask.quadTo(pt(0.79, 0.83), pt(0.76, 0.76));
+    flask.lineTo(pt(0.58, 0.42));
+    flask.lineTo(pt(0.58, 0.22));
+    p.drawPath(flask);
+
+    // Bubbles
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor("#ffffff"));
+    p.drawEllipse(pt(0.46, 0.72), s * 0.036, s * 0.036);
+    p.drawEllipse(pt(0.57, 0.67), s * 0.024, s * 0.024);
+
+    // Crisp 4-point AI sparkle star at top-right
+    QPainterPath star;
+    const QPointF c = pt(0.78, 0.24);
+    const double R = s * 0.125, k = s * 0.036;
+    star.moveTo(c.x(), c.y() - R);
+    star.quadTo(c.x() + k * 0.4, c.y() - k * 0.4, c.x() + R, c.y());
+    star.quadTo(c.x() + k * 0.4, c.y() + k * 0.4, c.x(), c.y() + R);
+    star.quadTo(c.x() - k * 0.4, c.y() + k * 0.4, c.x() - R, c.y());
+    star.quadTo(c.x() - k * 0.4, c.y() - k * 0.4, c.x(), c.y() - R);
+    p.setBrush(QColor("#fef08a"));
+    p.drawPath(star);
+    p.restore();
+}
 class Brand final : public QWidget {
 public:
     Brand() {
-        setFixedHeight(60);
+        setFixedHeight(62);
     }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#41d4b7"));
-        p.drawRoundedRect(QRectF(5, 9, 40, 40), 12, 12);
-        p.setPen(QPen(QColor("#102a45"), 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        QPainterPath path;
-        path.moveTo(20, 17);
-        path.lineTo(30, 17);
-        path.moveTo(22, 17);
-        path.lineTo(22, 25);
-        path.lineTo(15, 36);
-        path.quadTo(14, 40, 19, 40);
-        path.lineTo(32, 40);
-        path.quadTo(36, 40, 35, 36);
-        path.lineTo(28, 25);
-        path.lineTo(28, 17);
-        p.drawPath(path);
-        p.drawLine(20, 31, 30, 31);
-        p.setPen(Qt::white);
-        p.setFont(fontAt(22, 700));
-        p.drawText(55, 29, "ChemPilot");
+        drawAppMark(p, QRectF(5, 10, 40, 40));
+        p.setPen(QColor("#0f172a"));
+        p.setFont(fontAt(20, 700));
+        p.drawText(54, 29, "ChemPilot");
         p.setFont(fontAt(11, 500));
-        p.setPen(QColor("#afc7da"));
-        p.drawText(56, 46, "分析化学工作台");
+        p.setPen(QColor("#64748b"));
+        p.drawText(55, 46, "AI 分析化学工作台");
     }
 };
 class Illustration final : public QWidget {
@@ -123,6 +278,17 @@ public:
 } // namespace
 QWidget* brand() {
     return new Brand;
+}
+QIcon appIcon() {
+    QIcon icon;
+    for (int sz : {32, 64, 128}) {
+        QPixmap pm(sz, sz);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        drawAppMark(p, QRectF(sz * 0.04, sz * 0.04, sz * 0.92, sz * 0.92));
+        icon.addPixmap(pm);
+    }
+    return icon;
 }
 QWidget* illustration() {
     return new Illustration;
@@ -203,13 +369,13 @@ QIcon number(int n, bool active, bool done) {
     QPainter p(&buf);
     p.setRenderHint(QPainter::Antialiasing);
     p.scale(2, 2);
-    p.setPen(QPen(QColor(active ? "#6ddfcd" : done ? "#328d86" : "#385570"), 1.2));
-    p.setBrush(QColor(active ? "#6ddfcd" : done ? "#164b51" : "#17334e"));
+    p.setPen(QPen(QColor(active ? "#0d9488" : done ? "#99f6e4" : "#cbd5e1"), 1.2));
+    p.setBrush(QColor(active ? "#0d9488" : done ? "#ccfbf1" : "#f1f5f9"));
     p.drawEllipse(QRectF(3, 3, 26, 26));
-    p.setFont(fontAt(13, 600));
-    p.setPen(QColor(active ? "#123f44" : done ? "#7fe5d1" : "#acc0d3"));
+    p.setFont(fontAt(12, 700));
+    p.setPen(QColor(active ? "#ffffff" : done ? "#0f766e" : "#64748b"));
     if (done && !active) {
-        p.setPen(QPen(QColor("#7fe5d1"), 2.2, Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(QColor("#0f766e"), 2.2, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(10, 16, 14, 20);
         p.drawLine(14, 20, 22, 12);
     } else

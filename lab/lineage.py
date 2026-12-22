@@ -33,6 +33,12 @@ SOURCES = (
     "planner.py",
     "intake.py",
     "instruments.py",
+    "sop_guide.py",
+    "precision_sim.py",
+    "standardization.py",
+    "drivers.py",
+    "activity.py",
+    "vector_store.py",
 )
 
 

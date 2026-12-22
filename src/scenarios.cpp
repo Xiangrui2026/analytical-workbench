@@ -1,4 +1,5 @@
 #include "domain/routine.h"
+#include "plots.h"
 #include "report.h"
 #include "workspace.h"
 
@@ -54,7 +55,8 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         auto advance = [&](int expected) {
             require(nextButton->isEnabled() && !nextButton->isHidden(),
                     QString("blocked on page %1 : %2").arg(page).arg(nextButton->text()));
-            nextButton->click();
+            singleRepairLimit = true;
+    nextButton->click();
             idle();
             require(
                 page == expected,
@@ -109,8 +111,10 @@ bool Workspace::workflowTest(const QString& output, bool capture) {
         alt["n"] = 1;
         tampered["config"] = alt;
         require(methodHash(tampered) != bound && reached(tampered) == 5, "approval invalidation");
-        nextButton->click();
-        nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
         idle();
         require(p.value("runs").toArray().size() == 1, "pause not honored");
         require(db.project(art)["runs"].toArray().size() == 1, "persistence");
@@ -423,12 +427,14 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
         return true;
     }
     approve->click();
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(reached(p) == 6, "approval");
     auto id = planId(p);
     const auto original = db.plan(id);
     require(methodHash(original) == methodHash(p), "approval snapshot differs from reviewed design");
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(p.value("summary").toObject().value("ok").toBool() &&
@@ -439,6 +445,7 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
     require(mode, "manual variant missing");
     mode->setCurrentIndex(1);
     sheet->findChild<QCheckBox*>("scopeCheck")->click();
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(page == 3 && cfg().value("prepMode") == "manual" && cfg().value("titMode") == "manual" &&
@@ -458,7 +465,8 @@ bool Workspace::designerTest(const QString& folder, bool capture) {
     };
     auto advancePilot = [this, &idle] {
         require(nextButton->isEnabled(), "pilot button disabled");
-        nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
         idle();
     };
     fillPrep(p.value("design").toObject());
@@ -581,6 +589,7 @@ bool Workspace::networkTest(const QString& local) {
     draft("sample", "private-sample-id");
     render(0);
     require(nextButton->text().contains("AI"), "task does not start AI design");
+    singleRepairLimit = true;
     nextButton->click();
     require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000), "designer timeout");
     require(!pilotSelectionActive(), "automatic mode paused for pilot");
@@ -614,6 +623,7 @@ bool Workspace::networkTest(const QString& local) {
     auto approve = sheet->findChild<QCheckBox*>("approve");
     require(approve && !nextButton->isEnabled(), "human gate bypassed");
     approve->click();
+    singleRepairLimit = true;
     nextButton->click();
     require(pump([this] { return !lab.busy() && !running && !saving; }, 40000),
             "approval simulator timeout");
@@ -629,7 +639,8 @@ bool Workspace::networkTest(const QString& local) {
     remember("designerWork", pending, "legacy 0.4 proposal");
     render(0);
     auto drive = [this] {
-        nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
         require(pump([this] { return !lab.busy() && activeReply.isNull(); }, 36000),
                 "pending proposal timeout");
     };
@@ -653,6 +664,7 @@ bool Workspace::networkTest(const QString& local) {
     auto consent = sheet->findChild<QCheckBox*>("approve");
     require(consent && !nextButton->isEnabled(), "autonomous review gate");
     consent->click();
+    singleRepairLimit = true;
     nextButton->click();
     require(pump([this] { return !lab.busy() && !running && !saving; }, 45000), "panel simulator timeout");
     require(reached(p) == 7 && p.value("summary").toObject()["ok"].toBool(), "approved panel batch");
@@ -712,6 +724,7 @@ bool Workspace::networkTest(const QString& local) {
             require(!QFileInfo::exists(path) && grab().save(path), "cannot save progress preview");
         }
     };
+    singleRepairLimit = true;
     nextButton->click();
     auto currentStep = [this] {
         return p.value("designerWork").toObject()["state"].toObject()["stage"].toString();
@@ -750,6 +763,7 @@ bool Workspace::networkTest(const QString& local) {
             "recovered without replaying completed work");
     newProject("取消演练");
     endpoint = local + "/cancel";
+    singleRepairLimit = true;
     nextButton->click();
     require(pump([&] { return !activeReply.isNull(); }, 12000), "no cancel request");
     stopButton->click();
@@ -860,6 +874,7 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
         QApplication::processEvents();
     }
     sheet->findChild<QCheckBox*>("approve")->click();
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(page == 7 && p.value("summary").toObject()["ok"].toBool(), "assay batch");
@@ -873,6 +888,7 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
     conc->setValue(35);
     sheet->findChild<QCheckBox*>("scopeCheck")->click();
     sheet->findChild<QCheckBox*>("runNow")->click();
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(planId(p) == id && !p.contains("designer") && page == 7 &&
@@ -883,6 +899,7 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
     sheet->findChild<QComboBox*>("executionMode")->setCurrentIndex(1);
     sheet->findChild<QDoubleSpinBox*>("repeats")->setValue(2);
     sheet->findChild<QCheckBox*>("scopeCheck")->click();
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     require(entryTable && page == 3 && planId(p) == id && cfg()["prepMode"] == "manual",
@@ -894,10 +911,12 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
         for (auto k : {"transfer", "final", "target"})
             entryTable->item(i, col++)->setText(asText(r[k]));
     }
+    singleRepairLimit = true;
     nextButton->click();
     idle();
     if (page == 3) {
-        nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
         idle();
     }
     for (int i = 0; i < 2; ++i) {
@@ -917,7 +936,8 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
             for (int col = 0; col < v.size(); ++col)
                 entryTable->item(row, col + 2)->setText(QString::number(v[col], 'g', 12));
         }
-        nextButton->click();
+        singleRepairLimit = true;
+    nextButton->click();
         idle();
     }
     require(page == 7 && p["origin"] == "MIXED_UNVERIFIED" && p["summary"].toObject()["ok"].toBool(),
@@ -932,4 +952,222 @@ bool Workspace::assayExample(const QString& folder, bool runTest) {
                 QFileInfo::exists(savedFile),
             "failed save-as must preserve the previous archive");
     return true;
+}
+
+bool Workspace::uxPreviewTest(const QString& folder) {
+    testing = true;
+    auto idle = [this] {
+        require(pump([this] { return !lab.busy() && activeReply.isNull() && !running && !saving; }),
+                "ux preview timeout");
+        require(errorText.isEmpty(), errorText);
+    };
+    auto capture = [&](QWidget* widget, const QString& name) {
+        QApplication::processEvents();
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QApplication::processEvents();
+        if (!folder.isEmpty())
+            require(widget->grab().save(folder + "/" + name + ".png"), "capture failed: " + name);
+    };
+    try {
+        // 1. Quick-Start Home: rich-text editor, starter cards, zero-friction offline & AI setup, zero horizontal overflow
+        resize(1280, 850);
+        render(0);
+        auto taskEditor = sheet->findChild<QTextEdit*>("task");
+        auto richBold = sheet->findChild<QPushButton*>("richBold");
+        auto richItalic = sheet->findChild<QPushButton*>("richItalic");
+        auto richList = sheet->findChild<QPushButton*>("richList");
+        auto richClear = sheet->findChild<QPushButton*>("richClear");
+        auto richExpand = sheet->findChild<QPushButton*>("richExpand");
+        require(taskEditor != nullptr, "task QTextEdit not found");
+        require(taskEditor->acceptRichText(), "task QTextEdit acceptRichText false");
+        require(taskEditor->minimumHeight() >= 170,
+                QString("task QTextEdit minHeight too small: %1").arg(taskEditor->minimumHeight()));
+        require(richBold && richItalic && richList && richClear && richExpand, "missing rich toolbar");
+        richExpand->click();
+        require(taskEditor->minimumHeight() > 220, "rich editor expand failed");
+        richExpand->click();
+        require(taskEditor->minimumHeight() <= 200, "rich editor collapse failed");
+        auto ironBtn = sheet->findChild<QPushButton*>("starterIron");
+        auto soyBtn = sheet->findChild<QPushButton*>("starterSoy");
+        auto solidBtn = sheet->findChild<QPushButton*>("starterSolid");
+        auto colorBtn = sheet->findChild<QPushButton*>("starterColor");
+        auto offlineBtn = sheet->findChild<QPushButton*>("offlineDesign");
+        auto setupBtn = sheet->findChild<QPushButton*>("setupAi");
+        require(ironBtn && soyBtn && solidBtn && colorBtn && offlineBtn && setupBtn,
+                "missing quick-start controls");
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "quickstart horizontal overflow 1280");
+        capture(this, "01-quickstart");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "quickstart horizontal overflow 1024");
+        resize(1280, 850);
+
+        // Click starter card to verify 1-click task population
+        soyBtn->click();
+        QApplication::processEvents();
+        require(cfg().value("matrix").toString().contains("酱油") &&
+                    cfg().value("task").toString().contains("氨基酸"),
+                "starter card did not populate task");
+
+        // 2. Smart Color Guided View: demo photo, auto-ROI, QC, auto-model selection, and handoff
+        SmartColorWidget smart(nullptr, 25.0, 3.0);
+        smart.resize(1180, 760);
+        smart.show();
+        smart.loadDemoPhoto("fe_screening");
+        QApplication::processEvents();
+        require(smart.lastAnalysis().ok && smart.lastAnalysis().model.ok, "smart color demo analysis failed");
+        require(smart.lastAnalysis().confirmCount >= 1, "smart color demo should flag confirm sample");
+        capture(&smart, "02-smartcolor");
+        const auto handoff = smart.buildPrecisionHandoff();
+        handoffColorimetry(handoff, smart.currentImage());
+        QApplication::processEvents();
+        require(cfg().value("task").toString().contains("手机比色") && p.contains("photo"),
+                "smart color handoff failed");
+
+        // 3. Decoupled Pilot Mode Selectors: pause at pilot -> verify decoupled prep/titration selectors & zero overflow
+        newProject("解耦模式演练");
+        render(0);
+        sheet->findChild<QPushButton*>("starterSoy")->click();
+        QApplication::processEvents();
+        sheet->findChild<QCheckBox*>("pauseAtPilot")->setChecked(true);
+        sheet->findChild<QPushButton*>("offlineDesign")->click();
+        idle();
+        require(pilotSelectionActive(), "expected pilot selection page");
+        auto pilotPrep = sheet->findChild<QComboBox*>("pilotPrepMode");
+        auto pilotTit = sheet->findChild<QComboBox*>("pilotTitMode");
+        auto startPilot = sheet->findChild<QPushButton*>("startPilotWithModes");
+        require(pilotPrep && pilotTit && startPilot, "missing decoupled pilot selectors");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "pilot horizontal overflow 1280");
+        capture(this, "04-pilot-modes");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "pilot horizontal overflow 1024");
+        resize(1280, 850);
+        // Test user candidate switching (if multiple eligible candidates exist)
+        QPushButton* altPick = nullptr;
+        for (int ci = 0; ci < 5 && !altPick; ++ci)
+            altPick = sheet->findChild<QPushButton*>("pickCandidate_" + QString::number(ci));
+        if (altPick) {
+            altPick->click();
+            idle();
+            require(pilotSelectionActive() &&
+                        p.value("designerWork").toObject().value("state").toObject().value("selection").toObject().value("by") ==
+                            "user",
+                    "user candidate switch did not record selection.by=user");
+            pilotPrep = sheet->findChild<QComboBox*>("pilotPrepMode");
+            startPilot = sheet->findChild<QPushButton*>("startPilotWithModes");
+            require(pilotPrep && startPilot, "missing pilot controls after candidate switch");
+        }
+        // Test manual prep + standardization card & auto-standardize backfill
+        pilotPrep->setCurrentIndex(1);
+        startPilot->click();
+        idle();
+        require(pilotSelectionActive() && entryTable != nullptr, "expected manualPrep with entryTable");
+        auto stdMode = sheet->findChild<QComboBox*>("stdMode_naoh");
+        auto stdAuto = sheet->findChild<QPushButton*>("stdAuto_naoh");
+        auto stdCalc = sheet->findChild<QPushButton*>("stdCalc_naoh");
+        require(stdMode && stdAuto && stdCalc, "missing standardization controls on manualPrep");
+        stdMode->setCurrentIndex(0);
+        QApplication::processEvents();
+        stdAuto->click();
+        idle();
+        require(!p.value("stdResults").toObject().value("naoh").toObject().isEmpty(),
+                "auto standardization did not persist result");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "standardization horizontal overflow 1280");
+        capture(this, "05-standardization");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "standardization horizontal overflow 1024");
+        resize(1280, 850);
+        // Reselect back to pilot and test pilotAll -> review -> approve -> reuse page verifiedMethods & recommend_routine
+        auto reselectBtn = sheet->findChild<QPushButton*>("reselectPilot");
+        require(reselectBtn != nullptr, "missing reselectPilot");
+        reselectBtn->click();
+        idle();
+        auto pilotAllBtn = sheet->findChild<QPushButton*>("pilotAllBtn");
+        require(pilotAllBtn != nullptr, "missing pilotAllBtn");
+        pilotAllBtn->click();
+        idle();
+        require(page == 5 && reached(p) == 5 && !p.contains("approval") && !nextButton->isEnabled(),
+                "pilotAll review gate bypassed");
+        auto vms = p.value("design").toObject().value("verifiedMethods").toArray();
+        if (vms.isEmpty())
+            vms = p.value("designer").toObject().value("verifiedMethods").toArray();
+        require(vms.size() >= 2, "pilotAll did not populate verifiedMethods");
+        auto approveAll = sheet->findChild<QCheckBox*>("approve");
+        require(approveAll != nullptr, "missing approve on pilotAll review");
+        approveAll->click();
+        sign();
+        go(14);
+        auto mCard = sheet->findChild<QObject*>("routineMethodsCard");
+        auto noteInput = sheet->findChild<QLineEdit*>("routineSampleNote");
+        auto recBtn = sheet->findChild<QPushButton*>("recommendRoutineBtn");
+        require(mCard && noteInput && recBtn, "missing reuse verifiedMethods/recommend controls");
+        noteInput->setText("样液略浑浊，要求高精度");
+        recBtn->click();
+        idle();
+        auto recReason = sheet->findChild<QLabel*>("recommendReason");
+        require(recReason && recReason->isVisible() && !recReason->text().isEmpty(),
+                "recommend_routine did not show reason");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "reuse horizontal overflow 1280");
+        capture(this, "06-reuse-methods");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "reuse horizontal overflow 1024");
+        resize(1280, 850);
+
+        // 4. Simplified Human Review: autonomous offline design -> plain-language summary -> human approval gate
+        newProject("新手审核演示");
+        render(0);
+        sheet->findChild<QPushButton*>("starterSoy")->click();
+        QApplication::processEvents();
+        sheet->findChild<QPushButton*>("offlineDesign")->click();
+        idle();
+        require(page == 5 && reached(p) == 5 && !p.contains("approval") && !nextButton->isEnabled(),
+                "human review gate bypassed");
+        require(sheet->findChild<QCheckBox*>("approve") && sheet->findChild<QPushButton*>("reviewData"),
+                "missing review controls");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "review horizontal overflow 1280");
+        capture(this, "03-review");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "review horizontal overflow 1024");
+        resize(1280, 850);
+
+        // 5. ChemPilot 0.9: Closed-loop method iteration -> iteration_lessons vector DB -> dual-partition vector library page
+        auto iterIssue = sheet->findChild<QLineEdit*>("iterateIssue");
+        auto iterNote = sheet->findChild<QLineEdit*>("iterateNote");
+        auto iterBtn = sheet->findChild<QPushButton*>("iterateMethodBtn");
+        require(iterIssue && iterNote && iterBtn, "missing closed-loop iteration card");
+        iterIssue->setText("高盐体系滴定终点略拖尾");
+        iterNote->setText("高盐基质需先稀释并采用 Davies 活度修正");
+        iterBtn->click();
+        idle();
+        require(pilotSelectionActive() && p.value("methodNote").toString().contains("Davies"),
+                "closed-loop iterate_method did not evolve into pilot");
+
+        // Navigate to Dual-Partition Vector Literature & User Standards page
+        go(10);
+        auto vQuery = sheet->findChild<QLineEdit*>("vectorQuery");
+        auto vScope = sheet->findChild<QComboBox*>("vectorScope");
+        auto vBtn = sheet->findChild<QPushButton*>("vectorSearchBtn");
+        auto upBtn = sheet->findChild<QPushButton*>("uploadStandardPdfBtn");
+        require(vQuery && vScope && vBtn && upBtn, "missing dual-partition vector library controls");
+        vQuery->setText("高盐体系 终点拖尾");
+        vScope->setCurrentIndex(3); // iteration_lessons
+        vBtn->click();
+        idle();
+        require(!vectorHits.isEmpty(), "vector_search did not recall saved iteration lesson");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "vector library horizontal overflow 1280");
+        capture(this, "07-vector-library");
+        resize(1024, 680);
+        QApplication::processEvents();
+        require(scroll->horizontalScrollBar()->maximum() == 0, "vector library horizontal overflow 1024");
+        resize(1280, 850);
+        return true;
+    } catch (const std::exception& e) {
+        qCritical() << "UX PREVIEW FAILED" << e.what() << page << errorText;
+        return false;
+    }
 }

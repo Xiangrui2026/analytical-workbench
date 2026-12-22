@@ -18,6 +18,7 @@ from protocol import (
     TIT,
     UV,
     channels,
+    execution_modes,
     plan,
     truth,
     unit,
@@ -265,6 +266,7 @@ def run(c, stage, index, prep, manual=None, retain=True):
             )
     return dict(
         origin="SIMULATED" if manual is None and prep["source"] == "SIMULATED" else "MIXED_UNVERIFIED",
+        executionModes=execution_modes(c),
         stage=stage,
         index=index,
         observations=observations,

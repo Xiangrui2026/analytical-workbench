@@ -45,6 +45,7 @@ def optics(c, stage, index, b, value, prep, retain=True, process=None):
         delta *= 0.02
     t = 8 * c["mixSec"] if "lag" not in c["actions"] else max(180, 8 * c["mixSec"])
     equil = 1 - math.exp(-t / (25 if late else 0.7)) if scale or late else 1.0
+    stray = max(0.0, float(c.get("strayLight") or 0.0))
 
     def observe(nm, concentration, elapsed, sample=False):
         lam = nm + shift
@@ -55,6 +56,8 @@ def optics(c, stage, index, b, value, prep, retain=True, process=None):
             a += delta * math.exp(-0.5 * ((lam - peak - 18) / 34) ** 2)
             if contaminated:
                 a += 0.09 * gauss
+        if stray > 0.0 and a > 0.0:
+            a = -math.log10((10.0 ** (-a) + stray) / (1.0 + stray))
         observed = dark + drift * elapsed + a + rng.gauss(0, 0.00005 * scale)
         ref = 100000 * (1 + rng.gauss(0, 0.0002 * scale))
         intensity = ref * 10 ** (-observed)

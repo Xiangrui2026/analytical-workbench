@@ -20,6 +20,7 @@ public:
     bool assayExample(const QString& folder, bool runTest);
     bool reviewExample(const QString& folder, QString key);
     bool reviewPreview(const QString& folder);
+    bool uxPreviewTest(const QString& folder);
 
 protected:
     void closeEvent(QCloseEvent*) override;
@@ -35,29 +36,49 @@ private:
     QString message, errorText;
     QTimer autosave;
     QVBoxLayout* body = nullptr;
-    QWidget *sheet = nullptr, *footer = nullptr, *navigation = nullptr, *bar = nullptr;
+    QWidget *sheet = nullptr, *footer = nullptr, *navigation = nullptr, *bar = nullptr, *stepper = nullptr;
     QScrollArea* scroll = nullptr;
     ActivityStrip* activity = nullptr;
     void localActivity(const QString& command, const Obj& input);
     void webActivity(bool modelRequest, bool designRequest);
     void webProblem(QString reason, bool designRequest, bool cancelled = false);
     void designNotice(const Obj& work);
-    QLabel *status = nullptr, *feedback = nullptr;
+    QLabel *status = nullptr, *feedback = nullptr, *projectTitle = nullptr;
+    QVBoxLayout* projectList = nullptr;
+    QWidget* projectDrawer = nullptr;
+    QPushButton* projectToggle = nullptr;
+    QLineEdit* projectSearch = nullptr;
+    bool projectDrawerOpen = true;
     QPushButton *nextButton = nullptr, *backButton = nullptr, *stopButton = nullptr;
     QComboBox* selector = nullptr;
     QList<QPushButton*> nav;
     QProgressBar* progress = nullptr;
     QTableWidget* entryTable = nullptr;
     QString provider = "DeepSeek", model = "deepseek-flash", endpoint = "https://api.deepseek.com", token;
+    QString titratorDriver = "sim_titrator_v1", uvVisDriver = "sim_uvvis_v1";
     QString query, engine = "Crossref", openAlexKey;
     bool manualEditor = false;
-    bool pauseAtPilot = false, expandedReview = false, searchOnDesign = false;
+    bool pauseAtPilot = false, expandedReview = false, searchOnDesign = false, singleRepairLimit = false;
     QString designSearchTerm, testSearchUrl;
     void compactReview(const Obj& state);
+    void beginnerSopCard(QVBoxLayout* host, const Obj& design, const QString& stageFilter = "",
+                         bool startCollapsed = false, const Obj& exportSource = Obj());
+    void precisionEstimateCard(QVBoxLayout* host, const Obj& design, const Obj& config);
+    void standardizationCard(QVBoxLayout* host, const Obj& design, const Obj& config);
+    void iterateMethodCard(QVBoxLayout* host, const Obj& sourceProject);
+    void memoryNoteBar(QVBoxLayout* host, const QString& stageTag);
+    bool promptTestDriverParams(const QString& stageLabel, Obj& targetCfg);
+    Arr standardizationsForPrep() const;
     Arr results;
     bool inventoryDemo = false;
     int selectedRun = 0;
     QString lastExport, selectedPlan;
+    QString vectorStorePath() const {
+        return db.path + "/vectors.db";
+    }
+    Arr vectorHits, userStandards;
+    QString vectorQueryText;
+    int vectorScopeIndex = 0;
     Obj cfg() const;
     void frame();
     void selectProject(QString key);
@@ -91,14 +112,17 @@ private:
     void qualifyRoutine(bool runNow);
     void derive(const Obj& parent);
     void openPhoto();
+    void openSmartColor();
     void newProject(QString title = {});
     void taskPage();
     bool pilotSelectionActive() const;
     void pilotPage(const Obj& state);
     void choosePilot(const Obj& state, QString mode);
+    void choosePilotModes(const Obj& state, QString prepMode, QString titMode);
     void resumeDesign(Obj pending);
     void designIssue(const QString& message);
     void directMeasurement(QString mode);
+    void directMeasurementModes(QString prepMode, QString titMode);
     bool showBrief = false;
     void designPage();
     void comparisonCard();
@@ -118,6 +142,9 @@ private:
     void stockPage();
     void sourcePage();
     void aiPage();
+    void devicePage();
+    void loadApiSettings();
+    void saveApiSettings();
     void studyPage();
     void historyPage();
     void stockDialog();
@@ -142,8 +169,13 @@ private:
     void analysisCard(const Obj& record, QString title);
     void changeControl(QString option);
     void transferPhoto(Obj state, const QImage& image);
+    void handoffColorimetry(Obj state, const QImage& image);
+    void guideBanner(const QString& text, const QString& tag = "当前步骤指引");
+    void applyStarter(const QString& title, const QString& taskText, const QString& matrixText,
+                      const QString& sampleText);
     QLineEdit* edit(QString key, QString hint = {});
     QPlainTextEdit* area(QString key, int height = 94);
+    QTextEdit* richArea(QString key, int height = 180);
     QDoubleSpinBox* num(QString key, double low, double high, int decimals = 2, QString unit = {});
     QComboBox* choice(QString key, QStringList names, QStringList keys);
     void refreshIntake();

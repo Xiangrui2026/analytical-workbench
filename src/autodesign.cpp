@@ -1,8 +1,14 @@
 #include "domain/catalog.h"
 #include "workspace.h"
 
+#include <QEvent>
 #include <QHeaderView>
 #include <QJsonDocument>
+#include <QSettings>
+#include <QStyle>
+#include <QTextCursor>
+#include <QTextEdit>
+#include <QTextList>
 #include <stdexcept>
 
 using namespace ui;
@@ -75,11 +81,129 @@ void Workspace::taskPage() {
     }
     const bool frozen = p.contains("approval");
     const bool edited = p.contains("draft");
-    auto intro = card(body, "你希望测定什么？",
-                      "写明样品、待测物、范围和用途。可选填原样体积、平行次数和精度偏好。");
-    auto note = area("task", 100);
-    note->setPlaceholderText("例如，水样中铜约 1.6 mg/L，平行 3 次。现场先快检，再定量复核。");
-    intro->addWidget(note);
+    const bool hasKey = (provider == "兼容服务" && !endpoint.trimmed().isEmpty()) ||
+                        (!token.trimmed().isEmpty() && !endpoint.trimmed().isEmpty());
+    const auto failFb = p.value("pilotFailureFeedback").toObject();
+    const auto curState = p.value("designerWork").toObject().value("state").toObject();
+    if (!failFb.isEmpty() || curState.value("manualPilotFailed").toBool()) {
+        const QString reason = !failFb.value("reason").toString().isEmpty()
+                                   ? failFb.value("reason").toString()
+                                   : curState.value("failureReason").toString();
+        const QString hint = !failFb.value("hint").toString().isEmpty()
+                                 ? failFb.value("hint").toString()
+                                 : curState.value("failureNextHint").toString();
+        auto alertCard = card(body, "⚠ 上一轮预实验/测定未通过（含手动步骤）",
+                              reason.isEmpty() ? "质控或偏差未通过，请结合失败数据重新设计。" : reason, "warn");
+        if (!hint.isEmpty())
+            alertCard->addWidget(label(hint, "muted"));
+        auto retryBtn = button(
+            "带失败数据重新设计并再次预实验",
+            [this, reason, hasKey] {
+                auto draft = p.contains("draft") ? p["draft"].toObject() : cfg();
+                QString t = draft.value("task").toString().trimmed();
+                if (!reason.isEmpty() && !t.contains(reason.left(24)))
+                    t += "\n【上一轮预实验失败反馈，请针对性修正】" + reason;
+                draft["task"] = t;
+                p["draft"] = draft;
+                p.remove("pilotFailureFeedback");
+                p.remove("pilotEntries");
+                save();
+                tip("已携带失败数据重新设计，完成后请再次进行预实验。");
+                guard([this, hasKey] { beginDesign(hasKey); });
+            },
+            "primary", "ai");
+        retryBtn->setObjectName("redesignWithFailureBtn");
+        alertCard->addWidget(row({retryBtn, nullptr}));
+    }
+    auto intro = card(body, "一句话开始 · 告诉我你要测什么");
+    intro->setSpacing(10);
+    auto richBox = new QFrame;
+    richBox->setObjectName("richBox");
+    auto boxLayout = column(richBox, 0, 0);
+
+    auto note = richArea("task", 172);
+    note->setProperty("richInner", true);
+    note->setFrameShape(QFrame::NoFrame);
+    note->setPlaceholderText("告诉我你要测什么，例如：测水样中的铁含量 / 测一瓶酱油的氨基酸和总酸 / 补钙制剂中钙离子含量检测（支持粘贴完整实验要求与共存干扰物说明）");
+    {
+        QTextCursor cur(note->document());
+        cur.select(QTextCursor::Document);
+        QTextBlockFormat bf;
+        bf.setLineHeight(135, QTextBlockFormat::ProportionalHeight);
+        cur.mergeBlockFormat(bf);
+    }
+    struct FocusSync final : QObject {
+        QFrame* box;
+        explicit FocusSync(QFrame* b) : QObject(b), box(b) {}
+        bool eventFilter(QObject*, QEvent* e) override {
+            if (e->type() == QEvent::FocusIn || e->type() == QEvent::FocusOut) {
+                box->setProperty("focused", e->type() == QEvent::FocusIn);
+                box->style()->unpolish(box);
+                box->style()->polish(box);
+            }
+            return false;
+        }
+    };
+    note->installEventFilter(new FocusSync(richBox));
+
+    auto richBar = new QFrame;
+    richBar->setObjectName("richBar");
+    auto barLayout = new QHBoxLayout(richBar);
+    barLayout->setContentsMargins(10, 6, 10, 6);
+    barLayout->setSpacing(6);
+    auto makeTool = [&](const QString& text, const QString& objName, const QString& tipText, ui::Fn fn) {
+        auto btn = button(text, std::move(fn), "secondary");
+        btn->setProperty("richBtn", true);
+        btn->setObjectName(objName);
+        btn->setToolTip(tipText);
+        barLayout->addWidget(btn);
+        return btn;
+    };
+    makeTool("B 加粗", "richBold", "加粗选中文字", [note] {
+        QTextCharFormat fmt;
+        fmt.setFontWeight(note->fontWeight() > QFont::Normal ? QFont::Normal : QFont::Bold);
+        note->mergeCurrentCharFormat(fmt);
+        note->setFocus();
+    });
+    makeTool("I 斜体", "richItalic", "斜体选中文字", [note] {
+        QTextCharFormat fmt;
+        fmt.setFontItalic(!note->fontItalic());
+        note->mergeCurrentCharFormat(fmt);
+        note->setFocus();
+    });
+    makeTool("• 列表", "richList", "切换项目符号列表", [note] {
+        auto cursor = note->textCursor();
+        if (auto list = cursor.currentList()) {
+            list->remove(cursor.block());
+            auto bfmt = cursor.blockFormat();
+            bfmt.setIndent(0);
+            cursor.setBlockFormat(bfmt);
+        } else {
+            QTextListFormat lfmt;
+            lfmt.setStyle(QTextListFormat::ListDisc);
+            cursor.createList(lfmt);
+        }
+        note->setFocus();
+    });
+    makeTool("清除格式", "richClear", "清除粘贴的样式，保留纯文本", [note] {
+        const QString plain = note->toPlainText();
+        note->setPlainText(plain);
+        note->setFocus();
+    });
+    makeTool("清空", "richEmpty", "清空输入框，方便粘贴新需求", [note] {
+        note->clear();
+        note->setFocus();
+    });
+    barLayout->addStretch();
+    auto expandBtn = makeTool("放大编辑区", "richExpand", "展开或收起编辑区高度", [] {});
+    connect(expandBtn, &QPushButton::clicked, expandBtn, [note, expandBtn] {
+        const bool expanded = note->height() > 220 || note->minimumHeight() > 220;
+        note->setFixedHeight(expanded ? 180 : 340);
+        expandBtn->setText(expanded ? "放大编辑区" : "收起编辑区");
+    });
+    boxLayout->addWidget(richBar);
+    boxLayout->addWidget(note);
+    intro->addWidget(richBox);
     auto matrix = edit("matrix");
     intro->addWidget(row({field("基质与前提", matrix), field("样品编号", edit("sample")),
                           button("导入文档", [this] { importDoc(); }, "secondary", "file")}));
@@ -87,23 +211,86 @@ void Workspace::taskPage() {
         intro->addWidget(
             label("已提取 " + asText(p.value("document").toObject().value("file")) + "，发送前请核对简报。",
                   "micro"));
-    auto plan =
-        card(body, "自动设计 · 只需最终审核",
-             "前处理与候选方案  →  模拟选型  →  配液、预实验与验证  →  审核后模拟测定并归档", "mint");
-    auto setup = button("模型设置", [this] { go(11); }, "secondary", "ai");
-    auto local =
-        button("离线自动试跑", [this] { guard([this] { beginDesign(false); }); }, "secondary", "play");
+
+    auto plan = card(body, {}, {}, "card");
+    plan->setSpacing(10);
+
+    // 1. Direct AI model picker (populated from saved multi-LLM profiles)
+    Arr aiProfiles;
+    if (!testing && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+        QSettings s("ChemPilot", "ChemPilot");
+        const auto doc = QJsonDocument::fromJson(s.value("ai/profiles").toByteArray());
+        if (doc.isArray())
+            aiProfiles = doc.array();
+    }
+    QStringList aiLabels;
+    QVector<Obj> aiEntries;
+    int activeAiIdx = 0;
+    for (const auto& item : aiProfiles) {
+        const auto o = item.toObject();
+        const QString lbl = o.value("provider").toString() + " · " + o.value("model").toString();
+        if (o.value("provider").toString() == provider && o.value("model").toString() == model.trimmed() &&
+            o.value("endpoint").toString() == endpoint.trimmed())
+            activeAiIdx = aiEntries.size();
+        aiLabels << lbl;
+        aiEntries << o;
+    }
+    if (aiEntries.isEmpty() ||
+        !(aiEntries.value(activeAiIdx).value("provider").toString() == provider &&
+          aiEntries.value(activeAiIdx).value("model").toString() == model.trimmed())) {
+        activeAiIdx = aiEntries.size();
+        aiLabels << (hasKey ? (provider + " · " + model) : QString("当前未配置 AI（可先离线体验）"));
+        aiEntries << Obj{{"provider", provider}, {"model", model}, {"endpoint", endpoint}, {"token", token}};
+    }
+    auto taskAi = select(aiLabels, activeAiIdx);
+    taskAi->setObjectName("taskAiSelect");
+    connect(taskAi, &QComboBox::activated, taskAi, [this, aiEntries](int idx) {
+        if (idx < 0 || idx >= aiEntries.size())
+            return;
+        const auto o = aiEntries.at(idx);
+        provider = o.value("provider").toString();
+        model = o.value("model").toString();
+        endpoint = o.value("endpoint").toString();
+        token = o.value("token").toString();
+        saveApiSettings();
+        tip("本任务已切换 AI：" + provider + " · " + model);
+        render(0);
+    });
+
+    // 2. Direct Instrument Driver pickers (Titrator & UV-Vis)
+    const QStringList titIds = {"sim_titrator_v1", "hw_titrator_serial"};
+    const QStringList titNames = {"测试驱动 · 虚拟自动滴定仪", "真实滴定仪接口（待接入）"};
+    const QStringList uvIds = {"sim_uvvis_v1", "hw_uvvis_visa"};
+    const QStringList uvNames = {"测试驱动 · 虚拟 UV-Vis", "真实 UV-Vis 接口（待接入）"};
+    auto taskTit = select(titNames, qMax(0, titIds.indexOf(titratorDriver)));
+    taskTit->setObjectName("taskTitDriver");
+    connect(taskTit, &QComboBox::activated, taskTit, [this, titIds](int idx) {
+        titratorDriver = titIds.value(idx, "sim_titrator_v1");
+        saveApiSettings();
+    });
+    auto taskUv = select(uvNames, qMax(0, uvIds.indexOf(uvVisDriver)));
+    taskUv->setObjectName("taskUvDriver");
+    connect(taskUv, &QComboBox::activated, taskUv, [this, uvIds](int idx) {
+        uvVisDriver = uvIds.value(idx, "sim_uvvis_v1");
+        saveApiSettings();
+    });
+
+    plan->addWidget(row({field("本次使用 AI", taskAi), field("自动滴定仪", taskTit), field("UV-Vis 光度计", taskUv)}, 12));
+
+    auto setup = button("AI 管理", [this] { go(11); }, "ghost", "ai");
+    setup->setObjectName("setupAi");
+    auto local = button("离线智能体验（免密钥）", [this] { guard([this] { beginDesign(false); }); },
+                        hasKey ? "secondary" : "primary", "play");
     local->setObjectName("offlineDesign");
     auto more = button(
-        "手动设计与高级条件",
+        "高级条件",
         [this] {
             manualEditor = true;
             render(0);
         },
         "ghost");
     more->setObjectName("manualEditor");
-    plan->addWidget(row({label(provider + "  /  " + model, "heading"), nullptr, setup, local, more}));
-    auto manual = new QCheckBox("预实验前暂停，改用人工 SOP 或查看模拟数据");
+    auto manual = new QCheckBox("预实验前暂停");
     manual->setChecked(pauseAtPilot);
     manual->setObjectName("pauseAtPilot");
     connect(manual, &QCheckBox::toggled, this, [this](bool on) { pauseAtPilot = on; });
@@ -128,14 +315,44 @@ void Workspace::taskPage() {
         if (enabled && !term->isModified())
             suggest();
     });
-    connect(note, &QPlainTextEdit::textChanged, term, suggest);
+    connect(note, &QTextEdit::textChanged, term, suggest);
     connect(matrix, &QLineEdit::textChanged, term, suggest);
     connect(term, &QLineEdit::textEdited, term, [this](QString s) { designSearchTerm = s; });
-    plan->addWidget(row({search, manual, nullptr}));
+    plan->addWidget(row({local, search, manual, nullptr, setup, more}, 10));
     plan->addWidget(term);
-    plan->addWidget(label("默认按原理直接设计。可选查题录，仅发送框内检索词。一般 3 次模型请求，可修订 1 "
-                          "轮，格式错误自动纠正 1 次。离线试跑不调用模型。",
-                          "micro"));
+
+    auto starters = card(body, "一键体验常见场景");
+    starters->setSpacing(8);
+    auto grid = new QGridLayout;
+    grid->setSpacing(10);
+    auto addStarter = [&](int r, int c, QString objName, QString title, QString desc, QString icon, ui::Fn fn) {
+        auto btn = button(title + "\n" + desc, std::move(fn), "starterCard", icon);
+        btn->setObjectName(objName);
+        btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        grid->addWidget(btn, r, c);
+    };
+    addStarter(0, 0, "starterIron", "水样测铁（比色+复核）",
+               "快检筛查 + 定量确认 · 约 20 mg/L", "chart", [this] {
+                   applyStarter("水样测铁 · 比色与精密复核",
+                                "测定水样中的铁含量约 20 mg/L，先用手机比色快检筛查，再做精密光度定量复核，平行测定 3 次。",
+                                "地表水/饮用水样", "WATER-FE-01");
+               });
+    addStarter(0, 1, "starterSoy", "酱油测氨基酸与总酸",
+               "氨基酸外标 + 滴定测总酸", "ai", [this] {
+                   applyStarter("酱油 · 氨基酸与总酸测定",
+                                "准确测定一瓶酱油中的氨基酸含量和总酸含量", "酱油", "SOY-001");
+               });
+    addStarter(1, 0, "starterSolid", "固体样品（称样提取）",
+               "含称样、提取、过滤定容前处理", "stock", [this] {
+                   applyStarter("固体样品 · 称样提取测定",
+                                "测定固体食品粉末样品中的铁含量约 25 mg/kg，包含称样、提取、过滤定容前处理，平行测定 3 次。",
+                                "固体样品（需称样提取）", "SOLID-001");
+               });
+    addStarter(1, 1, "starterColor", "手机拍照快检体验",
+               "免硬件 · 自动选区与智能比色", "photo", [this] { openSmartColor(); });
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
+    starters->addLayout(grid);
     if (p.contains("designerWork")) {
         auto pending = p.value("designerWork").toObject();
         auto state = pending.value("state").toObject();
@@ -269,7 +486,8 @@ void Workspace::startDesign(bool external, const Obj& retrieval) {
     }
     for (auto r : db.methods()) {
         const auto id = r.value("id").toString();
-        if (!QStringList{"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "M09", "M23", "M24", "M25"}
+        if (!QStringList{"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "M09", "M23", "M24", "M25",
+                         "M26"}
                  .contains(id))
             continue;
         evidence.append(Obj{{"id", id},
@@ -288,7 +506,8 @@ void Workspace::startDesign(bool external, const Obj& retrieval) {
     designTurn({{"mode", external ? "llm" : "local"},
                 {"evidence", evidence},
                 {"autonomous", !pauseAtPilot},
-                {"retrieval", retrieval}});
+                {"retrieval", retrieval},
+                {"storePath", vectorStorePath()}});
 }
 void Workspace::designTurn(Obj input) {
     request("auto_design", input, [this](Obj response) { handleTurn(response); });
@@ -333,6 +552,17 @@ void Workspace::handleTurn(Obj output) {
             render(0);
             throw;
         }
+    } else if (state.value("manualPilotFailed").toBool()) {
+        output["state"] = state;
+        p["pilotFailureFeedback"] = Obj{{"reason", state.value("failureReason").toString()},
+                                        {"hint", state.value("failureNextHint").toString()},
+                                        {"at", stamp()}};
+        p.remove("pilotEntries");
+        showBrief = false;
+        remember("designerWork", output, "预实验/验证未通过，已记录失败数据");
+        tip("⚠ 上一轮预实验/验证未通过（含手动步骤）：" + state.value("failureReason").toString().left(120),
+            true);
+        render(0);
     } else {
         output["state"] = state;
         const auto previous = p.value("designerWork").toObject().value("state").toObject();
@@ -386,19 +616,25 @@ void Workspace::designIssue(const QString& message) {
     work.remove("cancelled");
     work["issue"] = message.left(500);
     auto state = work.value("state").toObject();
+    const auto stage = state.value("stage").toString();
     auto repairs = state.value("repairs").toArray();
-    const bool retry = state.value("autonomous").toBool() && repairs.isEmpty() &&
+    int stageRepairs = 0;
+    for (const auto &entry : repairs) {
+        if (entry.toObject().value("stage").toString() == stage)
+            ++stageRepairs;
+    }
+    const bool retry = (!singleRepairLimit || stageRepairs < 1) && !work.value("cancelled").toBool() &&
                        !message.contains("引擎已变更") && !message.contains("超时");
     if (retry) {
-        repairs.append(
-            Obj{{"at", stamp()}, {"stage", state.value("stage")}, {"reason", message.left(300)}});
+        repairs.append(Obj{{"at", stamp()}, {"stage", stage}, {"reason", message.left(300)}});
         state["repairs"] = repairs;
         work["state"] = state;
     }
     remember("designerWork", work, "设计检查未通过，保留当前步骤和修正提示");
     if (retry) {
         sendDesignTurn(work);
-        tip("已反馈具体问题，模型正在自动修正本步。");
+        tip(QStringLiteral("模型输出需修正，正在自动带反馈重试（第 %1 次，点击「停止」可随时中断）…")
+                .arg(stageRepairs + 1));
         return;
     }
     render(0);
@@ -491,6 +727,23 @@ void Workspace::designRecord(const Obj& state, bool pending) {
                        pending ? "warnText" : "status");
     trace->setObjectName("designTrace");
     panel->addWidget(trace);
+    const QString plainSummary = asText(state.value("beginnerSummary")).trimmed();
+    if (!plainSummary.isEmpty())
+        panel->addWidget(label("白话说明：" + plainSummary, "body"));
+    const QString nextHint = asText(state.value("nextActionHint")).trimmed();
+    if (!nextHint.isEmpty())
+        panel->addWidget(label("下一步：" + nextHint, "status"));
+    const auto vCtx = state.value("vectorContext").toObject();
+    const int memCount = vCtx.value("userStandards").toArray().size() +
+                         vCtx.value("iterationLessons").toArray().size() +
+                         vCtx.value("onlineLiterature").toArray().size();
+    if (memCount > 0)
+        panel->addWidget(row({badge(QString("已注入经验与标准记忆（%1 条）").arg(memCount), "good"), nullptr}));
+    const auto stateAssumptions = state.value("assumptions").toArray();
+    const auto intentAssumptions = state.value("intent").toObject().value("assumptions").toArray();
+    const auto assumptions = stateAssumptions.isEmpty() ? intentAssumptions : stateAssumptions;
+    if (!assumptions.isEmpty())
+        panel->addWidget(label("自动补齐的默认假设：" + strings(assumptions).join("；"), "micro"));
     if (state.contains("concept"))
         panel->addWidget(label("研究构想 · 尚未模拟\n" + state["concept"].toString(), "body"));
     auto search = state.value("retrieval").toObject();
@@ -508,11 +761,7 @@ void Workspace::designRecord(const Obj& state, bool pending) {
     auto proposal = state.value("proposal").toObject();
     if (!proposal.isEmpty()) {
         const auto method = catalog::resolve(pending ? target : cfg());
-        QStringList fields;
-        for (auto item : method.inputs)
-            fields << item.name + " " + asText(target.value(item.key)) + " " + item.unit;
-        panel->addWidget(label(method.name + "    ·    模拟输入   " + fields.join("    ") +
-                                   "    ·    可用 " + asText(target.value("sampleMl")) + " mL",
+        panel->addWidget(label(method.name + "    ·    可用原样 " + asText(target.value("sampleMl")) + " mL",
                                "muted"));
         panel->addWidget(label(proposal.value("reason").toString()));
         if (!state.value("intent").toObject().value("questions").toArray().isEmpty())

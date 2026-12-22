@@ -52,7 +52,8 @@ QString decision(chem::Decision d) {
 }
 } // namespace
 
-Window::Window(std::function<void(QJsonObject, QImage)> attach, double limit, double guard) {
+Window::Window(std::function<void(QJsonObject, QImage)> attach, double limit, double guard,
+               std::function<void(QJsonObject, QImage)> handoff) {
     setWindowTitle("ChemPilot  ·  分析化学工作台");
     setMinimumSize(960, 680);
     resize(1180, 810);
@@ -107,6 +108,40 @@ Window::Window(std::function<void(QJsonObject, QImage)> attach, double limit, do
             attach(data, photo->image);
         });
     }
+    if (handoff) {
+        auto confirmBtn = action(top, "临界/高侧转精密确认");
+        confirmBtn->setObjectName("primary");
+        connect(confirmBtn, &QPushButton::clicked, this, [this, handoff] {
+            if (mode->currentIndex() != 0 || !plot->line) {
+                notice->setText("请先在手机比色中完成有效校准并选取未知样。");
+                return;
+            }
+            int confirmCount = 0;
+            double maxEst = threshold->value();
+            QStringList samples;
+            for (int i = 0; i < table->rowCount(); ++i) {
+                if (table->item(i, 0)->text() == "未知样") {
+                    const QString stateText = table->item(i, 5)->text();
+                    const double v = table->item(i, 4)->text().toDouble();
+                    if (stateText.contains("临界") || stateText.contains("高侧") || stateText.contains("超范围")) {
+                        ++confirmCount;
+                        if (v > maxEst)
+                            maxEst = v;
+                    }
+                    samples << table->item(i, 4)->text() + " mg/L · " + stateText;
+                }
+            }
+            QJsonObject data{{"source", photoOrigin},
+                             {"imageDigest", photoDigest},
+                             {"confirmCount", confirmCount},
+                             {"maxEstimate", maxEst},
+                             {"threshold", threshold->value()},
+                             {"margin", margin->value()},
+                             {"summary", result->text() + " · " + samples.join(" / ")},
+                             {"result", result->text() + "    " + samples.join(" / ")}};
+            handoff(data, photo->image);
+        });
+    }
     auto* csv = action(top, "导出 CSV");
     auto* pdf = action(top, "导出 PDF 草稿");
     pdf->setObjectName("primary");
@@ -139,7 +174,8 @@ Window::Window(std::function<void(QJsonObject, QImage)> attach, double limit, do
     color->addLayout(select);
     auto* open = action(select, "打开照片");
     open->setObjectName("primary");
-    auto* demo = action(select, "载入示例");
+    auto* demo = action(select, "一键示例照");
+    auto* autoRoi = action(select, "自动找框");
     auto* undo = action(select, "撤销取色");
     photo = new Photo;
     photo->setMinimumHeight(142);
@@ -221,6 +257,15 @@ Window::Window(std::function<void(QJsonObject, QImage)> attach, double limit, do
             QMessageBox::warning(this, "照片读取失败", "文件损坏、尺寸过大或格式不支持。");
     });
     connect(demo, &QPushButton::clicked, this, [this] { example(); });
+    connect(autoRoi, &QPushButton::clicked, this, [this] {
+        if (photo->image.isNull())
+            return;
+        auto rois = detectColorRois(photo->image, 6);
+        if (rois.empty())
+            rois = suggestGridRois(photo->image.size(), 2, 3);
+        photo->regions = buildRegionsFromRois(photo->image, rois, {0, 10, 20, 30, 40});
+        recalculate();
+    });
     connect(undo, &QPushButton::clicked, this, [this] {
         if (!photo->regions.empty())
             photo->regions.pop_back();

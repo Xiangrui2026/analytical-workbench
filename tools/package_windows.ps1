@@ -16,7 +16,7 @@ $runtime = (Resolve-Path -LiteralPath $EmbeddedPython).Path
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $runtime).Hash -ne $expectedHash) {
     throw "Expected the official Python 3.14.7 x64 embeddable distribution."
 }
-$target = [IO.Path]::GetFullPath($Destination, (Get-Location).Path)
+$target = if ([IO.Path]::IsPathRooted($Destination)) { [IO.Path]::GetFullPath($Destination) } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Destination)) }
 if (Test-Path -LiteralPath $target) {
     throw "Select an unused output directory. Existing distributions and user data are never overwritten."
 }

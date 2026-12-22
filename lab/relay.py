@@ -24,10 +24,93 @@ def dispatch(req):
         from method_evaluation import experiment
 
         return experiment(checked(req["config"]), req["methods"], req["n"], req.get("custom"))
+    if command == "estimate_precision":
+        from precision_sim import estimate_precision
+
+        return estimate_precision(checked(req.get("config", {})), None, req.get("trials", 120))
+    if command == "list_drivers":
+        from drivers import list_drivers
+
+        return list_drivers()
     if command == "document":
         return document(req["path"])
     if command == "interpret":
         return interpret(req["text"])
+    if command == "activity_ablation":
+        from activity import activity_ablation
+
+        return activity_ablation(checked(req.get("config", {})))
+    if command == "vector_search":
+        import vector_store
+
+        return vector_store.search(
+            req.get("query", ""),
+            collection=req.get("collection", "all"),
+            top_k=req.get("topK", 6),
+            store_path=req.get("storePath"),
+        )
+    if command == "vector_add_pdf":
+        import vector_store
+
+        return vector_store.add_pdf(
+            collection=req.get("collection", "user_standards"),
+            path=req.get("path", ""),
+            title=req.get("title", ""),
+            note=req.get("note", ""),
+            tags=req.get("tags"),
+            text=req.get("text", ""),
+            ocr_text=req.get("ocrText", ""),
+            store_path=req.get("storePath"),
+        )
+    if command == "vector_archive_run":
+        import vector_store
+
+        return vector_store.archive_run(req, store_path=req.get("storePath"))
+    if command == "vector_list":
+        import vector_store
+
+        return vector_store.list_documents(
+            collection=req.get("collection", "all"),
+            store_path=req.get("storePath"),
+        )
+    if command == "vector_delete":
+        import vector_store
+
+        return vector_store.delete_document(req["id"], store_path=req.get("storePath"))
+    if command == "iterate_method":
+        from design_loop import iterate_method
+
+        return iterate_method(req)
+    if command == "recommend_routine":
+        from design_loop import recommend_routine
+
+        return recommend_routine(
+            req.get("methods", []),
+            goal=req.get("goal", "balanced"),
+            sample_ml=req.get("sampleMl"),
+            sample_note=req.get("sampleNote", ""),
+            store_path=req.get("storePath"),
+        )
+    if command == "standardize_titrant":
+        from protocol import kit
+        from standardization import is_titrant_row, run_standardization
+
+        c_std = checked(req.get("config", {}))
+        rows_std = kit(c_std)[0]
+        wanted = req.get("sku") or req.get("key")
+        row = next(
+            (r for r in rows_std if is_titrant_row(r) and (not wanted or r["key"] == wanted or r["sku"] == wanted)),
+            None,
+        )
+        if row is None:
+            raise ValueError("当前方案未找到需要标定的滴定液工作液。")
+        return run_standardization(
+            c_std,
+            row,
+            mode=req.get("mode", "auto"),
+            manual_replicates=req.get("replicates"),
+            stage=req.get("stage", "pre"),
+        )
     c = checked(req.get("config", {}))
     if command in {"batch_check", "prepare", "forecast", "pre", "verify", "batch", "summarize"}:
         saved = req.get("engine")

@@ -11,6 +11,9 @@ from pathlib import Path
 
 import assay_plan
 import assays
+from standardization import specs_for_rows
+import precision_sim
+import sop_guide
 
 DEFAULTS = json.loads(Path(__file__).with_name("profile.json").read_text(encoding="utf8"))
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf8"))
@@ -75,12 +78,31 @@ def checked(raw):
     if not isinstance(raw, dict):
         raise ValueError("参数应为 JSON 对象。")
     c = DEFAULTS | raw
+    if "titrationMode" in raw and raw["titrationMode"] is not None:
+        c["titMode"] = raw["titrationMode"]
+    if "uvVisMode" in raw and raw["uvVisMode"] is not None:
+        if raw["uvVisMode"] != "instrument_sim":
+            raise ValueError("UV-Vis 始终为仪器测定（uvVisMode 仅支持 instrument_sim），不支持手动 UV-Vis。")
+        c["uvMode"] = "auto"
+    if "activityModel" in raw and raw["activityModel"] is not None:
+        if raw["activityModel"] not in ("ideal", "debye_huckel", "davies", "sit", "pitzer"):
+            raise ValueError("activityModel 仅支持 ideal、debye_huckel、davies、sit 或 pitzer。")
+    if "ionicStrength" in raw and raw["ionicStrength"] is not None:
+        if type(raw["ionicStrength"]) not in (int, float) or not (0.0 <= float(raw["ionicStrength"]) <= 6.0):
+            raise ValueError("ionicStrength 应在 0 与 6.0 mol/L 之间。")
+    if "tempC" in raw and raw["tempC"] is not None:
+        if type(raw["tempC"]) not in (int, float) or not (0.0 <= float(raw["tempC"]) <= 60.0):
+            raise ValueError("tempC 应在 0 与 60 ℃ 之间。")
+    if "methodNote" in raw and raw["methodNote"] is not None:
+        if not isinstance(raw["methodNote"], str) or len(raw["methodNote"]) > 600:
+            raise ValueError("methodNote 需为不超过 600 字的文本。")
     if c.get("uvMode", "auto") not in ("auto", "manual"):
         raise ValueError("光度读数方式无效。")
     if type(c.get("routine", False)) is not bool:
         raise ValueError("例行标记无效。")
     composed = c.get("profile") == assays.PROFILE
     if composed:
+        c = assays.apply_override(c)
         assays.check_config(c)
     for k, (lo, hi) in LIMITS.items():
         if composed and k in assays.LIMITS:
@@ -110,6 +132,27 @@ def channels(c):
     if c["profile"] == assays.PROFILE:
         return tuple(assays.targets(c))
     return BRANCHES[c["profile"]]
+
+
+def execution_modes(c):
+    if c["profile"] == assays.PROFILE:
+        has_tit = any(t["kind"] == "titration" for t in c.get("assays", []))
+        has_uv = any(t["kind"] == "curve" for t in c.get("assays", []))
+        has_color = any(t["kind"] == "colorimetric" for t in c.get("assays", []))
+    else:
+        active = channels(c)
+        has_tit = any(b in TIT for b in active)
+        has_uv = any(b in UV for b in active)
+        has_color = False
+    return dict(
+        prepMode=c["prepMode"],
+        titrationMode=c["titMode"],
+        uvVisMode="instrument_sim",
+        hasTitration=has_tit,
+        hasUvVis=has_uv,
+        hasColorimetric=has_color,
+        colorimetricRequiresPhoto=has_color,
+    )
 
 
 def label(c, b):
@@ -455,7 +498,13 @@ def plan(c):
         "核对样品与分样。区分价态、原色、浑浊和前处理影响。",
         "核对工作液表、批号、有效期与器具。C₁V₁ = C₂V₂。分别移取、定容、混匀、贴签，并独立标定。空白按相同试剂配制，不加分析物。",
     ] + work
-    return dict(
+    has_uv = any(b in UV for b in channels(c))
+    summary = (
+        f"本方案针对「{PROFILES[c['profile']]['name']}」采用 {PROFILES[c['profile']]['instruments']} 测定，"
+        + ("并保留手机拍照比色初筛。" if has_uv else "含空白、独立核查与平行质控。")
+        + "当前参数为模拟情景假设，正式实测前请核对实际样品范围。"
+    )
+    out = dict(
         routes=route,
         refs=sorted(refs),
         constraints=checks,
@@ -466,7 +515,17 @@ def plan(c):
         required=demand,
         manual=manual,
         volume=volume,
+        volumeUnit="mL",
+        hasColorimetric=has_uv,
+        standardizationSpecs=specs_for_rows(c, rows),
+        executionModes=execution_modes(c),
+        beginnerSummary=summary,
         ok=all(t["ok"] for t in checks),
         origin="SIMULATED",
         version="cp-protocol/3",
     )
+    out["beginnerSopGuide"] = sop_guide.build_beginner_sop_guide(c, out, c.get("manualSopGuide"))
+    out["precisionEstimate"] = precision_sim.estimate_precision(c, out)
+    if c.get("methodNote"):
+        out["methodNote"] = c["methodNote"]
+    return out

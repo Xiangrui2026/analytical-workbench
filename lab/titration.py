@@ -4,15 +4,26 @@ from __future__ import annotations
 
 import math
 
+from activity import effective_k, effective_kw, gamma
 from endpoint import local_balance
 from simulation import fault, noise_scale, stream
 
 
-def acid_ph(acid, volume, base, added):
-    """mmol/L, mL. Ideal electroneutrality at 25 °C (S03)."""
+def acid_ph(acid, volume, base, added, ionic_strength=0.0, activity_model="ideal", temp_c=25.0):
+    """mmol/L, mL. Electroneutrality with optional Debye-Hueckel/Davies/SIT activity correction."""
     d = (acid * volume - base * added) / ((volume + added) * 1000)
-    s = math.hypot(d, 2e-7)
-    return -math.log10((d + s) / 2 if d >= 0 else 2e-14 / (s - d))
+    if activity_model == "ideal" and abs(temp_c - 25.0) < 1e-9:
+        s = math.hypot(d, 2e-7)
+        return -math.log10((d + s) / 2 if d >= 0 else 2e-14 / (s - d))
+    i_eff = float(ionic_strength or 0.0)
+    if i_eff <= 0.0:
+        # Estimate background ionic strength from salt formed + excess strong electrolyte
+        i_eff = (acid * volume + base * added) / ((volume + added) * 1000.0)
+    kw_eff = effective_kw(i_eff, activity_model, temp_c)
+    s = math.hypot(d, 2.0 * math.sqrt(kw_eff))
+    h_conc = (d + s) / 2.0 if d >= 0 else (2.0 * kw_eff) / (s - d)
+    g_h = gamma(1, i_eff, activity_model, temp_c, species="H+")
+    return -math.log10(max(g_h * h_conc, 1e-16))
 
 
 def complexation(calcium, magnesium, ligand, kca=1.5e10, kmg=1.7e8):
@@ -36,16 +47,22 @@ def complexation(calcium, magnesium, ligand, kca=1.5e10, kmg=1.7e8):
     return ca, mg, y, residual
 
 
-def sensor(kind, molar, ca_fraction, aliquot, titrant, volume):
+def sensor(kind, molar, ca_fraction, aliquot, titrant, volume, ionic_strength=0.0, activity_model="ideal", temp_c=25.0):
     if kind == "acid":
-        return acid_ph(molar, aliquot, titrant, volume), 0.0
+        return acid_ph(molar, aliquot, titrant, volume, ionic_strength, activity_model, temp_c), 0.0
     metals = molar * aliquot / (1000 * (aliquot + volume))
     ligand = titrant * volume / (1000 * (aliquot + volume))
+    i_eff = float(ionic_strength or 0.0)
+    if activity_model != "ideal" and i_eff <= 0.0:
+        i_eff = max(0.05, 3.0 * metals + 6.0 * ligand)
     if kind == "cu_tit":
-        # A deliberately ideal, single-metal scenario. K' and endpoint are simulation assumptions.
-        free, _, _, residual = complexation(metals, 0, ligand, kca=1e12)
+        # Single-metal Cu(II)-EDTA scenario with optional activity-corrected K'.
+        k_cu = effective_k(1e12, 2, -4, -2, i_eff, activity_model, temp_c, sp_m="Cu2+", sp_l="Y4-", sp_ml="MY2-")
+        free, _, _, residual = complexation(metals, 0, ligand, kca=k_cu)
         return -math.log10(max(free, 1e-14)), abs(residual)
-    ca, mg, _, residual = complexation(metals * ca_fraction, metals * (1 - ca_fraction), ligand)
+    k_ca = effective_k(1.5e10, 2, -4, -2, i_eff, activity_model, temp_c, sp_m="Ca2+", sp_l="Y4-", sp_ml="MY2-")
+    k_mg = effective_k(1.7e8, 2, -4, -2, i_eff, activity_model, temp_c, sp_m="Mg2+", sp_l="Y4-", sp_ml="MY2-")
+    ca, mg, _, residual = complexation(metals * ca_fraction, metals * (1 - ca_fraction), ligand, kca=k_ca, kmg=k_mg)
     return -math.log10(max(ca + mg, 1e-14)), abs(residual)
 
 
@@ -112,7 +129,12 @@ def titrate(c, stage, index, kind, role, molar, ca_fraction, titrant, retain=Tru
         wait = max(0.1, c["step"] / 0.25)
     if "lag" in c["actions"]:
         wait = max(16, wait)
-    tau_m, tau_s = (3.0, 4.0) if lag else (0.16, 0.21)
+    if lag:
+        tau_m, tau_s = 3.0, 4.0
+    elif c.get("dynamicLag"):
+        tau_m, tau_s = 1.2, 1.8
+    else:
+        tau_m, tau_s = 0.16, 0.21
     dt = max(0.1, round(wait * 10) / 10)
     z_m, z_s = math.exp(-dt / tau_m), math.exp(-dt / tau_s)
     v = mixed = elapsed = actual = peak_residual = 0.0
@@ -123,7 +145,17 @@ def titrate(c, stage, index, kind, role, molar, ca_fraction, titrant, retain=Tru
     while v <= 20:
         net = max(actual - preblank, 0)
         mixed = net + (mixed - net) * z_m
-        ideal, residual = sensor(kind, molar, ca_fraction, aliquot, titrant, mixed)
+        ideal, residual = sensor(
+            kind,
+            molar,
+            ca_fraction,
+            aliquot,
+            titrant,
+            mixed,
+            ionic_strength=c.get("ionicStrength", 0.0),
+            activity_model=c.get("activityModel", "ideal"),
+            temp_c=c.get("tempC", 25.0),
+        )
         peak_residual = max(peak_residual, residual)
         filtered = ideal if last is None else ideal + (last - ideal) * z_s
         db = (0.7 if drift else 0.001 * scale) * v / 20

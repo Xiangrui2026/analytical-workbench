@@ -13,7 +13,7 @@ class QTableWidget;
 class Window : public QMainWindow {
 public:
     explicit Window(std::function<void(QJsonObject, QImage)> attach = {}, double limit = 25,
-                    double guard = 3);
+                    double guard = 3, std::function<void(QJsonObject, QImage)> handoff = {});
     bool selfTest(const QString& folder);
     bool exportDemo(const QString& folder) const;
 

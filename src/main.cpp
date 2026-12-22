@@ -81,6 +81,18 @@ int main(int argc, char** argv) {
             app.processEvents();
             return w.reviewExample(dir.absolutePath(), key) ? 0 : 1;
         }
+        if (args.contains("--ux-preview")) {
+            QTemporaryDir tmp;
+            if (!tmp.isValid())
+                return 2;
+            const QString outDir = args.size() == 3 ? QDir(args.at(2)).absolutePath() : QString{};
+            if (!outDir.isEmpty() && !QDir().mkpath(outDir))
+                return 2;
+            Workspace w(tmp.path());
+            w.show();
+            app.processEvents();
+            return w.uxPreviewTest(outDir) ? 0 : 1;
+        }
         if (args.contains("--workflow-test") || args.contains("--showcase") ||
             args.contains("--network-test") || args.contains("--design-example") ||
             args.contains("--design-test")) {

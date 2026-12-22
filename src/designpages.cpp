@@ -167,13 +167,28 @@ void Workspace::designPage() {
     const auto method = catalog::resolve(c);
     bool ok = design.value("ok").toBool(), dirty = p.contains("draft");
     auto items = design.value("routes").toArray();
+    const QString volUnit = asText(design.value("volumeUnit"));
+    const double massG = design.value("totalMassG").toDouble();
+    const QString minNeed =
+        volUnit == "g" && massG > 0
+            ? showNumber(massG, 5) + " g"
+            : volUnit == "g/mL" && massG > 0
+                  ? showNumber(massG, 4) + " g + " + showNumber(design.value("volume"), 4) + " mL"
+                  : showNumber(design.value("volume")) + " mL";
     auto summary =
         row({ui::stat("分样通道", QString::number(items.size() / 3), method.instruments),
-             ui::stat("预计最小原样", showNumber(design.value("volume")) + " mL", "独立验证另备"),
+             ui::stat("预计最小原样", minNeed, "独立验证另备"),
              ui::stat("证据与方法来源", QString::number(design.value("refs").toArray().size()),
                       "含指南与技术来源")},
             14);
     body->addWidget(summary);
+    const QString designPlain = asText(design.value("beginnerSummary")).trimmed();
+    if (!designPlain.isEmpty()) {
+        auto plainCard = card(body, "白话方案摘要", designPlain, "mint");
+        if (design.value("hasColorimetric").toBool())
+            plainCard->addWidget(
+                row({button("打开手机比色快检", [this] { openSmartColor(); }, "secondary", "photo"), nullptr}));
+    }
     auto list = card(body);
     list->addWidget(row({label("全流程候选", "heading"), badge("A  精密", "neutral"),
                          badge("B  快速", "good"), badge("C  初筛", "purple")}));
@@ -205,14 +220,12 @@ void Workspace::designPage() {
         return;
     }
     comparisonCard();
-    auto amounts = card(body, "预期组成与分档阈值",
-                        "以下浓度是人为设定的模拟真值。阈值只作用于首要目标，与检出能力分别评价。");
+    auto amounts = card(body, "分档与复核阈值",
+                        "设定首要目标的高侧起点与临界复核半宽，用于两阶段筛查与复核判定。");
     QList<QWidget*> fields;
-    for (const auto& item : method.inputs)
-        fields << field(item.name, num(item.key, item.minimum, item.maximum, 4, item.unit));
     fields << field(method.primary + " · 高侧起点", num("threshold", 0, 5000, 3, method.unit))
            << field("临界复核半宽", num("guard", 0, 5000, 3, method.unit));
-    addInputs(amounts, fields);
+    addInputs(amounts, fields, 2);
     auto constraint = card(body, {}, {}, ok ? "mint" : "warning");
     constraint->addWidget(row({label("量程与资源预检", "heading"),
                                badge(ok ? "设计可模拟" : "待修订", ok ? "good" : "warning")}));
@@ -286,7 +299,13 @@ void Workspace::simulationPage() {
     addInputs(block, {field("误差情景", choice("scenario", {"理想基准", "高精度模拟", "压力测试"},
                                                {"ideal", "precision", "stress"})),
                       field("随机种子", num("seed", 1, 2e9, 0)),
-                      field("每步等待", num("mixSec", .1, 30, 1, "s"))});
+                      field("每步等待", num("mixSec", .1, 30, 1, "s")),
+                      field("溶液活度模型", choice("activityModel",
+                                                   {"理想溶液对照 (Ideal)", "Davies 方程 (I ≤ 0.5 M)",
+                                                    "Extended Debye–Hückel", "SIT 高盐模型 (I ≤ 3.5 M)",
+                                                    "Pitzer 模型 (I ≤ 6.0 M)"},
+                                                   {"ideal", "davies", "debye_huckel", "sit", "pitzer"})),
+                      field("离子强度 I", num("ionicStrength", 0, 6.0, 3, "mol/L"))});
     if (catalog::get(profile).hasTitration()) {
         block->addWidget(rule());
         block->addWidget(row({label("虚拟滴定仪", "field"), badge("20 mL  ·  0.001 mL", "neutral")}));
@@ -362,6 +381,7 @@ void Workspace::simulationPage() {
         if (!out.value("summary").toObject()["ok"].toBool())
             tip("仿真出现质控异常，请检查参数再开展预实验。", true);
     }
+    memoryNoteBar(body, "仿真");
     if (p.contains("draft"))
         action("应用并仿真", [this] { makeDesign(2, [this] { simulate(); }); });
     else if (!p.contains("forecast"))

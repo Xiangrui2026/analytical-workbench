@@ -2,12 +2,16 @@
 
 #include <QDate>
 #include <QDesktopServices>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
+#include <QTabWidget>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
@@ -77,24 +81,80 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    req.setRawHeader("User-Agent", "ChemPilot/0.7 (analytical research desktop)");
-    req.setRawHeader("Accept", "application/json");
-    req.setTransferTimeout(post.isEmpty() ? 22000 : 90000);
+    req.setRawHeader("User-Agent", "ChemPilot/0.8 (analytical research desktop)");
+    req.setRawHeader("Accept", post.isEmpty() ? "application/json" : "text/event-stream, application/json");
+    if (!post.isEmpty()) {
+        req.setRawHeader("Connection", "keep-alive");
+        req.setRawHeader("Cache-Control", "no-cache");
+    }
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    req.setTransferTimeout(post.isEmpty() ? 22000 : 0);
     bool enable = nextButton->isEnabled();
     busy(true);
     webActivity(!post.isEmpty(), designRequest);
     tip("正在等待所选服务响应…");
     auto r = post.isEmpty() ? web.get(req) : web.post(req, post);
     activeReply = r;
+    auto idleWatch = new QTimer(r);
+    idleWatch->setSingleShot(true);
+    if (!post.isEmpty()) {
+        connect(idleWatch, &QTimer::timeout, r, [r] {
+            r->setProperty("idleTimeout", true);
+            r->abort();
+        });
+        idleWatch->start(180000);
+    }
     auto bytes = std::make_shared<QByteArray>();
-    connect(r, &QNetworkReply::readyRead, r, [bytes, r] {
-        bytes->append(r->readAll());
-        if (bytes->size() > 4000000) {
+    auto sseBuf = std::make_shared<QByteArray>();
+    auto streamContent = std::make_shared<QString>();
+    auto streamState = std::make_shared<QPair<bool, int>>(false, 0); // (sawSSE, reasoningChars)
+    auto parseSse = [this, sseBuf, streamContent, streamState](const QByteArray& chunk) {
+        sseBuf->append(chunk);
+        while (true) {
+            int nl = sseBuf->indexOf('\n');
+            if (nl < 0)
+                break;
+            QByteArray line = sseBuf->left(nl).trimmed();
+            sseBuf->remove(0, nl + 1);
+            if (!line.startsWith("data:"))
+                continue;
+            QByteArray payload = line.mid(5).trimmed();
+            streamState->first = true;
+            if (payload.isEmpty() || payload == "[DONE]")
+                continue;
+            auto doc = QJsonDocument::fromJson(payload);
+            if (!doc.isObject())
+                continue;
+            const auto choices = doc.object().value("choices").toArray();
+            if (choices.isEmpty())
+                continue;
+            const auto delta = choices.first().toObject().value("delta").toObject();
+            const auto piece = delta.value("content").toString();
+            const auto reason = delta.value("reasoning_content").toString();
+            if (!piece.isEmpty()) {
+                streamContent->append(piece);
+                tip(QStringLiteral("AI 正在流式生成方案（已接收 %1 字）…").arg(streamContent->size()));
+            } else if (!reason.isEmpty()) {
+                streamState->second += reason.size();
+                tip(QStringLiteral("AI 正在流式思考中（已接收 %1 字）…").arg(streamState->second));
+            }
+        }
+    };
+    connect(r, &QNetworkReply::readyRead, r, [bytes, r, parseSse, idleWatch, isPost = !post.isEmpty()] {
+        if (isPost)
+            idleWatch->start(180000);
+        const auto chunk = r->readAll();
+        bytes->append(chunk);
+        parseSse(chunk);
+        if (bytes->size() > 8000000) {
             r->setProperty("oversize", true);
             r->abort();
         }
     });
-    connect(r, &QNetworkReply::finished, this, [this, r, bytes, done, enable, fallback, designRequest] {
+    connect(r, &QNetworkReply::finished, this,
+            [this, r, req, post, bytes, sseBuf, streamContent, streamState, parseSse, idleWatch, done, enable,
+             fallback, designRequest] {
+        idleWatch->stop();
         r->deleteLater();
         activeReply = nullptr;
         busy(false);
@@ -110,13 +170,47 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
         };
         if (r->property("oversize").toBool())
             return failed("响应过大，已停止读取。可缩小本次任务范围。");
+        if (r->property("idleTimeout").toBool() || r->error() == QNetworkReply::TimeoutError)
+            return failed("等待服务响应超时（180秒无数据）。请检查网络或稍后重试。");
         if (r->error() == QNetworkReply::OperationCanceledError)
             return failed("已取消本次请求。", true);
-        if (r->error() == QNetworkReply::TimeoutError)
-            return failed("等待服务响应超时。请检查网络或稍后重试。");
+        const auto tailChunk = r->readAll();
+        bytes->append(tailChunk);
+        parseSse(tailChunk + "\n");
+        if (code >= 200 && code <= 299 && streamState->first && !streamContent->trimmed().isEmpty()) {
+            Obj synthesized{
+                {"choices", Arr{Obj{{"message", Obj{{"role", "assistant"}, {"content", *streamContent}}}}}}};
+            guard([&] { done(synthesized); });
+            return;
+        }
+        if (code == 301 || code == 302 || code == 307 || code == 308) {
+            auto loc = r->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+            if (!loc.isValid())
+                loc = QUrl::fromEncoded(r->rawHeader("Location").trimmed());
+            const auto target = req.url().resolved(loc);
+            const int depth = req.attribute(QNetworkRequest::User).toInt();
+            if (target.isValid() && safeAddress(target) && depth < 5) {
+                QNetworkRequest nextReq = req;
+                nextReq.setUrl(target);
+                nextReq.setAttribute(QNetworkRequest::User, depth + 1);
+                sendWeb(nextReq, post, done, fallback, designRequest);
+                return;
+            }
+            return failed(QString("HTTP %1 · 重定向地址无效或跳转次数过多。").arg(code));
+        }
         if (code < 200 || code > 299 || r->error() != QNetworkReply::NoError) {
+            const int netRetries = req.attribute(QNetworkRequest::Attribute(QNetworkRequest::User + 1)).toInt();
+            if (designRequest && !post.isEmpty() && !code && netRetries < 2) {
+                QNetworkRequest retryReq = req;
+                retryReq.setAttribute(QNetworkRequest::Attribute(QNetworkRequest::User + 1), netRetries + 1);
+                tip(QStringLiteral("上游连接中断，1.5 秒后自动重试（第 %1/2 次）…").arg(netRetries + 1));
+                QTimer::singleShot(1500, this, [this, retryReq, post, done, fallback, designRequest] {
+                    sendWeb(retryReq, post, done, fallback, designRequest);
+                });
+                return;
+            }
             if (!code)
-                return failed("未能连接到服务。请检查网络、证书与服务地址。");
+                return failed("未能连接到服务或上游流中断（可能中转站首字超时）。请检查网络、更换更快模型或重试。");
             QString reason = code == 401 || code == 403  ? "请在设置中检查密钥与访问权限。"
                              : code == 402               ? "服务额度不足，请检查账户余额。"
                              : code == 429               ? "请求频率或额度受限，请稍后重试。"
@@ -125,7 +219,12 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
                                                          : "请检查服务地址、请求格式和模型名称。";
             return failed(QString("HTTP %1 · ").arg(code) + reason);
         }
-        bytes->append(r->readAll());
+        if (streamState->first) {
+            Obj synthesized{
+                {"choices", Arr{Obj{{"message", Obj{{"role", "assistant"}, {"content", *streamContent}}}}}}};
+            guard([&] { done(synthesized); });
+            return;
+        }
         auto doc = QJsonDocument::fromJson(*bytes);
         if (!doc.isObject())
             return failed("服务未返回有效 JSON，请核对接口地址和服务状态。");
@@ -221,7 +320,85 @@ void Workspace::linkPaper(Obj paper) {
     render(10);
 }
 void Workspace::sourcePage() {
-    auto l = card(body, "在线检索", "主动查询时，仅发送检索词和所需的服务凭据。题录需回到原文核对。");
+    // ── Level 1: Unified Local SQLite Vector DB Overview & Hybrid Semantic Search ──
+    auto vCard = card(body, "本地 SQLite 向量知识库 · 统一语义检索",
+                      "三大分区物理隔离存储于 " + vectorStorePath() +
+                          "：每次新设计自动按「用户标准库（优先）→ 闭环迭代经验库 → 在线文献库」顺序召回参考。");
+    vCard->addWidget(
+        row({badge(QStringLiteral("库一·在线文献 (%1)").arg(db.papers().size()), "neutral"),
+             badge(QStringLiteral("库二·用户标准 (%1·优先)").arg(userStandards.size()), "good"),
+             badge("库三·迭代经验", "warning"), nullptr},
+            6));
+    auto vQuery = line(vectorQueryText, "输入语义检索词，例如：高盐体系 钙离子 EDTA 掩蔽 干扰");
+    vQuery->setObjectName("vectorQuery");
+    connect(vQuery, &QLineEdit::textChanged, vQuery, [this](const QString& s) { vectorQueryText = s; });
+    auto vScope = select({"全部三库", "仅库二：用户标准（优先）", "仅库一：在线文献", "仅库三：迭代经验"},
+                         vectorScopeIndex);
+    vScope->setObjectName("vectorScope");
+    vScope->setMaximumWidth(175);
+    connect(vScope, &QComboBox::currentIndexChanged, vScope, [this](int idx) { vectorScopeIndex = idx; });
+    auto vBtn = button(
+        "语义检索",
+        [this, vQuery, vScope] {
+            static const QStringList scopeKeys{"all", "user_standards", "online_literature", "iteration_lessons"};
+            const QString q = vQuery->text().trimmed();
+            if (q.isEmpty()) {
+                tip("请先输入语义检索词。", true);
+                return;
+            }
+            request("vector_search",
+                    {{"query", q},
+                     {"collection", scopeKeys.value(vScope->currentIndex(), "all")},
+                     {"topK", 6},
+                     {"storePath", vectorStorePath()}},
+                    [this](Obj out) {
+                        vectorHits = out.value("hits").toArray();
+                        message = QString("语义检索返回 %1 条相关结果（向量库索引总量 %2）。")
+                                      .arg(vectorHits.size())
+                                      .arg(out.value("totalIndexed").toInt());
+                        render(10);
+                    });
+        },
+        "primary", "search");
+    vBtn->setObjectName("vectorSearchBtn");
+    connect(vQuery, &QLineEdit::returnPressed, vBtn, &QPushButton::click);
+    vCard->addWidget(row({vQuery, vScope, vBtn}, 8));
+    if (!vectorHits.isEmpty()) {
+        for (const auto& item : vectorHits) {
+            const auto h = item.toObject();
+            const QString col = h.value("collection").toString();
+            const QString colStyle = col == "user_standards"      ? "good"
+                                     : col == "iteration_lessons" ? "warning"
+                                                                  : "neutral";
+            auto hitBox = new QFrame;
+            hitBox->setObjectName("stepsStrip");
+            auto hl = column(hitBox, 10, 4);
+            hl->addWidget(row({badge(h.value("collectionZh").toString(col), colStyle),
+                               badge("相似度 " + showNumber(h.value("score"), 3), "neutral"),
+                               label(h.value("title").toString(), "field"), nullptr},
+                              8));
+            if (!h.value("note").toString().isEmpty())
+                hl->addWidget(label("备注：" + h.value("note").toString(), "status"));
+            hl->addWidget(label(h.value("snippet").toString(), "muted"));
+            vCard->addWidget(hitBox);
+        }
+    }
+
+    // ── Level 2: Clean Tiered Tabs separating Online Literature vs User Standards vs Iteration Memory ──
+    auto tabs = new QTabWidget;
+    tabs->setObjectName("sourceTabs");
+    tabs->setUsesScrollButtons(true);
+    tabs->setStyleSheet(
+        "QTabWidget::pane { border:1px solid #e2e8f0; border-radius:12px; background:#ffffff; margin-top:-1px; } "
+        "QTabBar::tab { background:#f1f5f9; color:#475569; padding:8px 12px; border-top-left-radius:9px; "
+        "border-top-right-radius:9px; margin-right:4px; font-weight:600; font-size:13px; } "
+        "QTabBar::tab:selected { background:#ffffff; color:#0f766e; border:1px solid #e2e8f0; border-bottom-color:#ffffff; }");
+
+    // ── Tab 1: 库一 · 在线检索文献库（PDF 与索引） ──
+    auto tabOnline = new QWidget;
+    auto onlineL = column(tabOnline, 16, 12);
+    onlineL->addWidget(label("1.1 在线题录检索（Crossref / OpenAlex）", "heading"));
+    onlineL->addWidget(label("主动查询时仅发送检索词和所需凭据，题录可一键关联至当前分析项目。", "muted"));
     auto service = select({"Crossref", "OpenAlex"}, engine == "OpenAlex" ? 1 : 0);
     service->setMaximumWidth(154);
     auto term = line(query, "例如  automatic potentiometric titration");
@@ -237,10 +414,11 @@ void Workspace::sourcePage() {
     connect(term, &QLineEdit::textChanged, term, [this](QString value) { query = value; });
     auto find = button("查找文献", [this] { lookup(); }, "primary", "search");
     connect(term, &QLineEdit::returnPressed, find, &QPushButton::click);
-    l->addWidget(row({service, term, find}));
-    l->addWidget(key);
+    onlineL->addWidget(row({service, term, find}));
+    onlineL->addWidget(key);
+
     auto buildList = [this](QVBoxLayout* parent, QVector<Obj> entries, bool local) {
-        auto t = table({"来源", "年份", "题名", "阅读程度"}, entries.size(), local ? 7 : 5);
+        auto t = table({"来源", "年份", "题名", "阅读程度"}, entries.size(), local ? 6 : 4);
         t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         t->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         t->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
@@ -251,7 +429,7 @@ void Workspace::sourcePage() {
                       r.value("year").toString("—"), asText(r.value("title")),
                       r.value("level").toString("技术资料")});
         if (local) {
-            auto filter = line({}, "在本地搜索题名、DOI、用途或编号");
+            auto filter = line({}, "筛选内置/在线已收录文献（题名、DOI、用途或编号）");
             connect(filter, &QLineEdit::textChanged, t, [t, entries](QString term) {
                 int selected = -1;
                 for (int i = 0; i < entries.size(); ++i) {
@@ -300,35 +478,186 @@ void Workspace::sourcePage() {
         QVector<Obj> records;
         for (auto v : results)
             records << v.toObject();
-        buildList(l, records, false);
+        buildList(onlineL, records, false);
     }
-    auto local = card(body, "本地证据库",
-                      "内置论文、方法和技术来源。文献全文保留于个人研究库，公开应用仅含题录与用途说明。");
+    onlineL->addWidget(rule());
+    onlineL->addWidget(label("1.2 已收录科研文献与证据索引（58 篇内置 + 联网保存）", "heading"));
     auto ids = strings(p.value("sources").toArray());
     if (!ids.isEmpty())
-        local->addWidget(label("项目附加引用   " + ids.join("  ·  "), "status"));
-    buildList(local, db.papers(), true);
-    auto add = card(body, "手工补充");
+        onlineL->addWidget(label("当前项目附加引用   " + ids.join("  ·  "), "status"));
+    buildList(onlineL, db.papers(), true);
+
+    onlineL->addWidget(rule());
+    onlineL->addWidget(label("1.3 手工补充题录（DOI / HTTPS 原文）", "field"));
     auto title = line({}, "文献题名"), doi = line({}, "DOI 或 HTTPS 来源网址"),
          why = line({}, "已读章节、页码、用途或限制");
-    add->addWidget(title);
-    add->addWidget(doi);
-    add->addWidget(why);
-    add->addWidget(row({nullptr, button("保存来源", [this, title, doi, why] {
-                            auto d = doiOf(doi->text());
-                            QUrl url(d.isEmpty() ? doi->text().trimmed() : "https://doi.org/" + d);
-                            if (!safeAddress(url) || url.scheme() != "https" || url.hasQuery() ||
-                                title->text().trimmed().isEmpty() || why->text().trimmed().isEmpty()) {
-                                tip("请填题目、用途及 DOI 或不含查询串的 HTTPS 原始来源。", true);
-                                return;
-                            }
-                            linkPaper({{"title", title->text().trimmed()},
-                                       {"url", url.toString()},
-                                       {"doi", d},
-                                       {"level", "人工登记"},
-                                       {"use", why->text()}});
-                        })}));
-    tip("题录按 DOI 去重。项目引用将随报告归档。");
+    onlineL->addWidget(row({title, doi}, 8));
+    onlineL->addWidget(row({why, button("保存来源", [this, title, doi, why] {
+                                auto d = doiOf(doi->text());
+                                QUrl url(d.isEmpty() ? doi->text().trimmed() : "https://doi.org/" + d);
+                                if (!safeAddress(url) || url.scheme() != "https" || url.hasQuery() ||
+                                    title->text().trimmed().isEmpty() || why->text().trimmed().isEmpty()) {
+                                    tip("请填题目、用途及 DOI 或不含查询串的 HTTPS 原始来源。", true);
+                                    return;
+                                }
+                                linkPaper({{"title", title->text().trimmed()},
+                                           {"url", url.toString()},
+                                           {"doi", d},
+                                           {"level", "人工登记"},
+                                           {"use", why->text()}});
+                            })},
+                           8));
+
+    // ── Tab 2: 库二 · 用户标准方法与自存 PDF 库（独立优先分区） ──
+    auto tabUser = new QWidget;
+    auto userL = column(tabUser, 16, 12);
+    userL->addWidget(label("2.1 上传国家/行业标准或自存方法 PDF（与在线文献严格隔离 · 最高优先权）", "heading"));
+    userL->addWidget(label(
+        "用户自主放入的标准文件一定带有特定实验考量，系统用内置 pypdf 提取全文并独立建向量索引，AI 设计时优先采用。",
+        "muted"));
+    auto stdTitle = line("", "标准/文献标题（留空则自动使用文件名）");
+    stdTitle->setObjectName("stdPdfTitle");
+    auto stdNote = line("", "放入考虑/适用备注（例如：本公司钙片测定国标，优先按此条件）");
+    stdNote->setObjectName("stdPdfNote");
+    auto stdOcr = line("", "扫描件 OCR 校对文本（可选，若上传的 PDF 为纯扫描图片，可粘贴文字辅助索引）");
+    stdOcr->setObjectName("stdPdfOcr");
+    auto uploadBtn = button(
+        "上传标准方法 / 文献 PDF",
+        [this, stdTitle, stdNote, stdOcr] {
+            const auto path = QFileDialog::getOpenFileName(this, "选择标准方法或文献 PDF", {}, "PDF 文档 (*.pdf)");
+            if (path.isEmpty())
+                return;
+            const QString title =
+                stdTitle->text().trimmed().isEmpty() ? QFileInfo(path).completeBaseName() : stdTitle->text().trimmed();
+            Obj addReq{{"collection", "user_standards"},
+                       {"path", path},
+                       {"title", title},
+                       {"note", stdNote->text().trimmed()},
+                       {"tags", Arr{"user_standard"}},
+                       {"storePath", vectorStorePath()}};
+            if (!stdOcr->text().trimmed().isEmpty())
+                addReq["ocrText"] = stdOcr->text().trimmed();
+            request("vector_add_pdf", addReq, [this](Obj out) {
+                request("vector_list",
+                        {{"collection", "user_standards"}, {"storePath", vectorStorePath()}},
+                        [this, out](Obj listOut) {
+                            userStandards = listOut.value("items").toArray();
+                            const bool needsOcr = out.value("needsOcr").toBool();
+                            message = QString("已入库用户标准「%1」（%2 页 / %3 片段）%4")
+                                          .arg(out.value("title").toString())
+                                          .arg(out.value("pages").toInt())
+                                          .arg(out.value("chunks").toInt())
+                                          .arg(needsOcr ? " · 检测到扫描页，可在上方填入 OCR 校对文本后重传以增强检索。"
+                                                        : "。");
+                            render(10);
+                        });
+            });
+        },
+        "primary", "file");
+    uploadBtn->setObjectName("uploadStandardPdfBtn");
+    auto refreshStd = button(
+        "刷新用户标准库",
+        [this] {
+            request("vector_list", {{"collection", "user_standards"}, {"storePath", vectorStorePath()}},
+                    [this](Obj listOut) {
+                        userStandards = listOut.value("items").toArray();
+                        render(10);
+                    });
+        },
+        "secondary");
+    refreshStd->setObjectName("refreshStandardsBtn");
+    userL->addWidget(row({stdTitle, stdNote}, 8));
+    userL->addWidget(stdOcr);
+    userL->addWidget(row({uploadBtn, refreshStd, nullptr}, 8));
+    userL->addWidget(rule());
+    userL->addWidget(label(QStringLiteral("2.2 已入库用户标准清单（%1 份）").arg(userStandards.size()), "heading"));
+    if (userStandards.isEmpty()) {
+        userL->addWidget(label("尚未上传用户标准 PDF。点击上方按钮上传后，将在本独立分区展示并优先参与 AI 检索。",
+                               "muted"));
+    } else {
+        for (const auto& item : userStandards) {
+            const auto it = item.toObject();
+            const QString id = it.value("id").toString();
+            const QString fname = QFileInfo(it.value("sourcePath").toString()).fileName();
+            auto delBtn = button(
+                "删除",
+                [this, id] {
+                    request("vector_delete", {{"id", id}, {"storePath", vectorStorePath()}}, [this](Obj) {
+                        request("vector_list",
+                                {{"collection", "user_standards"}, {"storePath", vectorStorePath()}},
+                                [this](Obj listOut) {
+                                    userStandards = listOut.value("items").toArray();
+                                    render(10);
+                                });
+                    });
+                },
+                "ghost");
+            auto rowBox = new QFrame;
+            rowBox->setObjectName("stepsStrip");
+            auto rl = column(rowBox, 8, 3);
+            rl->addWidget(row({badge("用户标准库", "good"), label(it.value("title").toString(), "field"),
+                               badge(QString("%1 页 · %2 段").arg(it.value("pages").toInt()).arg(it.value("chunks").toInt()),
+                                     "neutral"),
+                               nullptr, delBtn},
+                              8));
+            if (!fname.isEmpty() || !it.value("note").toString().isEmpty())
+                rl->addWidget(label((fname.isEmpty() ? QString{} : "文件：" + fname + "    ") +
+                                        (it.value("note").toString().isEmpty()
+                                             ? QString{}
+                                             : "备注：" + it.value("note").toString()),
+                                    "micro"));
+            userL->addWidget(rowBox);
+        }
+    }
+    userL->addStretch();
+
+    // ── Tab 3: 库三 · 闭环迭代经验记忆库（自动沉淀） ──
+    auto tabLessons = new QWidget;
+    auto lessL = column(tabLessons, 16, 12);
+    lessL->addWidget(label("3.1 实验问题、边界条件与迭代反馈记忆（自动供后续设计参考）", "heading"));
+    lessL->addWidget(label("每次迭代新方法或在实验步骤底部「记入经验记忆」写入的事实都会沉淀于此。", "muted"));
+    auto lessBox = new QWidget;
+    auto lessList = column(lessBox, 0, 8);
+    lessList->addWidget(label("点击下方按钮加载本地 SQLite 向量库中的全部迭代经验记录。", "muted"));
+    auto loadLessBtn = button(
+        "查看本地经验记忆库",
+        [this, lessList] {
+            request("vector_list", {{"collection", "iteration_lessons"}, {"storePath", vectorStorePath()}},
+                    [lessList](Obj listOut) {
+                        while (auto* item = lessList->takeAt(0)) {
+                            if (item->widget())
+                                item->widget()->deleteLater();
+                            delete item;
+                        }
+                        const auto arr = listOut.value("items").toArray();
+                        if (arr.isEmpty()) {
+                            lessList->addWidget(label("暂无已沉淀的实验迭代经验记录。", "muted"));
+                            return;
+                        }
+                        for (const auto& v : arr) {
+                            const auto o = v.toObject();
+                            auto f = new QFrame;
+                            f->setObjectName("stepsStrip");
+                            auto fl = column(f, 8, 3);
+                            fl->addWidget(row({badge("迭代经验", "warning"), label(o.value("title").toString(), "field"),
+                                               nullptr, label(o.value("createdAt").toString().left(16), "micro")},
+                                              8));
+                            if (!o.value("note").toString().isEmpty())
+                                fl->addWidget(label("记录：" + o.value("note").toString(), "muted"));
+                            lessList->addWidget(f);
+                        }
+                    });
+        },
+        "secondary", "clock");
+    lessL->addWidget(row({loadLessBtn, nullptr}));
+    lessL->addWidget(lessBox);
+    lessL->addStretch();
+
+    tabs->addTab(tabOnline, "库一 · 在线文献库");
+    tabs->addTab(tabUser, QStringLiteral("库二 · 用户标准 (%1)").arg(userStandards.size()));
+    tabs->addTab(tabLessons, "库三 · 迭代经验库");
+    body->addWidget(tabs);
+    tip("双文献库与经验库物理分区存储于本地 SQLite 向量库，项目引用将随报告归档。");
 }
 void Workspace::modelChat(const Arr& messages, std::function<void(QString)> accept, bool designRequest) {
     if (model.trimmed().isEmpty() || messages.isEmpty())
@@ -342,7 +671,7 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
     r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     if (!token.isEmpty())
         r.setRawHeader("Authorization", "Bearer " + token.trimmed().toUtf8());
-    Obj payload{{"model", model.trimmed()}, {"messages", messages}, {"stream", false}};
+    Obj payload{{"model", model.trimmed()}, {"messages", messages}, {"stream", true}};
     if (provider == "DeepSeek" && address.host().compare("api.deepseek.com", Qt::CaseInsensitive) == 0) {
         payload["response_format"] = Obj{{"type", "json_object"}};
         payload["thinking"] = Obj{{"type", "disabled"}};
@@ -355,7 +684,7 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
                 return webProblem("接口未返回模型回复。请检查模型与接口是否兼容。", designRequest);
             const auto text =
                 choices.first().toObject().value("message").toObject().value("content").toString();
-            if (text.trimmed().isEmpty() || text.size() > 18000 ||
+            if (text.trimmed().isEmpty() || text.size() > 24000 ||
                 (!token.isEmpty() && token.size() > 5 && text.contains(token)))
                 return webProblem("模型回复为空、超长或含密钥，未采用。可检查模型设置后重试。",
                                   designRequest);
@@ -363,8 +692,40 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
         },
         {}, designRequest);
 }
+void Workspace::loadApiSettings() {
+    if (testing || qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
+        return;
+    QSettings s("ChemPilot", "ChemPilot");
+    const auto savedProv = s.value("ai/provider").toString();
+    if (!savedProv.isEmpty())
+        provider = savedProv;
+    const QString group = "ai/" + provider + "/";
+    if (s.contains(group + "model"))
+        model = s.value(group + "model").toString();
+    if (s.contains(group + "endpoint"))
+        endpoint = s.value(group + "endpoint").toString();
+    if (s.contains(group + "token"))
+        token = s.value(group + "token").toString();
+    if (s.contains("drivers/titrator"))
+        titratorDriver = s.value("drivers/titrator").toString();
+    if (s.contains("drivers/uvvis"))
+        uvVisDriver = s.value("drivers/uvvis").toString();
+}
+void Workspace::saveApiSettings() {
+    if (testing || qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
+        return;
+    QSettings s("ChemPilot", "ChemPilot");
+    s.setValue("ai/provider", provider);
+    const QString group = "ai/" + provider + "/";
+    s.setValue(group + "model", model.trimmed());
+    s.setValue(group + "endpoint", endpoint.trimmed());
+    s.setValue(group + "token", token.trimmed());
+    s.setValue("drivers/titrator", titratorDriver);
+    s.setValue("drivers/uvvis", uvVisDriver);
+    s.sync();
+}
 void Workspace::aiPage() {
-    auto l = card(body, "服务配置", "密码框内容只在本次会话中使用。切换提供商或更改地址会清空密钥。");
+    auto l = card(body, "服务配置", "配置与密钥自动保存在本机（下次启动自动加载，不会写入工程文件或报告）。");
     QStringList providers = {"DeepSeek", "OpenAI", "兼容服务"};
     auto choose = select(providers, providers.indexOf(provider));
     auto modelEdit = line(model, "模型名称");
@@ -374,30 +735,174 @@ void Workspace::aiPage() {
     url->setReadOnly(provider != "兼容服务");
     connect(choose, &QComboBox::activated, choose, [this, providers](int i) {
         provider = providers.at(i);
-        token.clear();
-
         model = QStringList{"deepseek-flash", "gpt-4.1-mini", ""}.at(i);
         endpoint = QStringList{"https://api.deepseek.com", "https://api.openai.com/v1", ""}.at(i);
+        token.clear();
+        if (!testing && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+            QSettings s("ChemPilot", "ChemPilot");
+            const QString group = "ai/" + provider + "/";
+            if (s.contains(group + "model"))
+                model = s.value(group + "model").toString();
+            if (s.contains(group + "endpoint"))
+                endpoint = s.value(group + "endpoint").toString();
+            if (s.contains(group + "token"))
+                token = s.value(group + "token").toString();
+            s.setValue("ai/provider", provider);
+        }
         render();
     });
-    connect(modelEdit, &QLineEdit::textChanged, modelEdit, [this](QString text) { model = text; });
-    connect(key, &QLineEdit::textChanged, key, [this](QString text) { token = text.trimmed(); });
-    connect(url, &QLineEdit::textChanged, url, [this, key](QString text) {
+    connect(modelEdit, &QLineEdit::textChanged, modelEdit, [this](QString text) {
+        model = text;
+        saveApiSettings();
+    });
+    connect(key, &QLineEdit::textChanged, key, [this](QString text) {
+        token = text.trimmed();
+        saveApiSettings();
+    });
+    connect(url, &QLineEdit::textChanged, url, [this](QString text) {
         endpoint = text.trimmed();
-        key->clear();
+        saveApiSettings();
     });
     l->addWidget(row({field("模型提供方", choose), field("模型标识", modelEdit)}));
     l->addWidget(field("API 根地址或完整 chat/completions 地址", url));
     l->addWidget(field("访问密钥", key));
+
+    auto loadProfiles = []() -> Arr {
+        if (qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
+            return {};
+        QSettings s("ChemPilot", "ChemPilot");
+        const auto doc = QJsonDocument::fromJson(s.value("ai/profiles").toByteArray());
+        return doc.isArray() ? doc.array() : Arr{};
+    };
+    auto saveProfiles = [](const Arr& arr) {
+        if (qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
+            return;
+        QSettings s("ChemPilot", "ChemPilot");
+        s.setValue("ai/profiles", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        s.sync();
+    };
+
+    l->addWidget(row(
+        {button(
+             "保存并添加到多模型列表",
+             [this, loadProfiles, saveProfiles] {
+                 saveApiSettings();
+                 if (model.trimmed().isEmpty()) {
+                     tip("请先填写模型名称。", true);
+                     return;
+                 }
+                 Arr list = loadProfiles();
+                 const QString labelName = provider + " · " + model.trimmed();
+                 Obj entry{{"name", labelName},
+                           {"provider", provider},
+                           {"model", model.trimmed()},
+                           {"endpoint", endpoint.trimmed()},
+                           {"token", token.trimmed()}};
+                 bool replaced = false;
+                 for (int i = 0; i < list.size(); ++i) {
+                     const auto o = list.at(i).toObject();
+                     if (o.value("provider").toString() == provider &&
+                         o.value("model").toString() == model.trimmed() &&
+                         o.value("endpoint").toString() == endpoint.trimmed()) {
+                         list[i] = entry;
+                         replaced = true;
+                         break;
+                     }
+                 }
+                 if (!replaced)
+                     list.append(entry);
+                 saveProfiles(list);
+                 tip("已保存「" + labelName + "」到多模型列表，可随时一键切换。");
+                 render();
+             },
+             "primary", "plus"),
+         button(
+             "测试 AI 连通性",
+             [this] {
+                 if (activeReply || lab.busy())
+                     return;
+                 saveApiSettings();
+                 tip("正在测试所选 AI 服务连通性…");
+                 modelChat(
+                     Arr{Obj{{"role", "user"}, {"content", "Reply OK"}}},
+                     [this](QString reply) {
+                         tip("AI 连通测试成功：" + reply.trimmed().left(40));
+                     },
+                     false);
+             },
+             "secondary", "check"),
+         button(
+             "清除当前密钥",
+             [this, key] {
+                 key->clear();
+                 token.clear();
+                 saveApiSettings();
+                 tip("已清除本机保存的当前服务商密钥。");
+             },
+             "ghost"),
+         nullptr},
+        10));
+
+    const Arr savedList = testing ? Arr{} : loadProfiles();
+    auto multi = card(body, "已保存的多模型配置（一键切换）",
+                      "可同时添加 DeepSeek、OpenAI、兼容中转或本地模型，点击「切换使用」立即生效。");
+    if (savedList.isEmpty()) {
+        multi->addWidget(label("暂无已保存配置。填写上方信息后点「保存并添加到多模型列表」即可同时管理多个 LLM。",
+                               "muted"));
+    } else {
+        for (int i = 0; i < savedList.size(); ++i) {
+            const auto item = savedList.at(i).toObject();
+            const bool active = item.value("provider").toString() == provider &&
+                                item.value("model").toString() == model.trimmed() &&
+                                item.value("endpoint").toString() == endpoint.trimmed();
+            auto rowFrame = new QFrame;
+            rowFrame->setStyleSheet(
+                active ? "QFrame { background:#F0FDFA; border:1px solid #0D9488; border-radius:10px; }"
+                       : "QFrame { background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; }");
+            auto rl = new QHBoxLayout(rowFrame);
+            rl->setContentsMargins(12, 9, 12, 9);
+            rl->setSpacing(10);
+            rl->addWidget(badge(active ? "当前使用" : item.value("provider").toString(), active ? "ok" : "info"));
+            rl->addWidget(label(item.value("model").toString(), "heading"));
+            const auto ep = item.value("endpoint").toString();
+            rl->addWidget(label(ep.size() > 36 ? ep.left(36) + "…" : ep, "muted"), 1);
+            if (!active) {
+                rl->addWidget(button(
+                    "切换使用",
+                    [this, item] {
+                        provider = item.value("provider").toString();
+                        model = item.value("model").toString();
+                        endpoint = item.value("endpoint").toString();
+                        token = item.value("token").toString();
+                        saveApiSettings();
+                        tip("已切换至模型：" + provider + " · " + model);
+                        render();
+                    },
+                    "secondary"));
+            }
+            rl->addWidget(button(
+                "删除",
+                [this, i, loadProfiles, saveProfiles] {
+                    Arr next = loadProfiles();
+                    if (i >= 0 && i < next.size()) {
+                        next.removeAt(i);
+                        saveProfiles(next);
+                        tip("已从多模型列表中移除该配置。");
+                        render();
+                    }
+                },
+                "ghost"));
+            multi->addWidget(rowFrame);
+        }
+    }
     auto panel = card(body, "自动设计范围",
                       "只在任务页点击使用所选模型时发送。模型会提出可执行参数、比较计算结果，并据预实验数据"
                       "决定送审、修订或暂停。");
     panel->addWidget(
-        label("通常 3 次请求，允许 1 轮修订和 1 次自动纠错。仅操作模拟器。复用无需模型。", "status"));
+        label("支持流式 SSE 输出与失败自动纠错重试。仅操作模拟器。复用无需模型。", "status"));
     panel->addWidget(label("发送研究需求、基质、情景参数、已选题录、程序计算的候选比较与质控摘要。请先从需"
                            "求和基质中移除敏感内容。不会上传文件原件、真实库存、样品号或操作人字段。",
                            "muted"));
-    panel->addWidget(button("清除本次密钥", [key] { key->clear(); }, "ghost"));
     if (p.contains("aiReview"))
         panel->addWidget(button(
             "查看旧版文字评议",
@@ -405,9 +910,70 @@ void Workspace::aiPage() {
                 dialogText(this, "历史评议", p.value("aiReview").toObject().value("answer").toString());
             },
             "ghost"));
-    action("返回设计入口", [this] {
+    action("返回当前项目", [this] {
+        saveApiSettings();
         manualEditor = false;
         go(p.contains("basis") ? 14 : 0);
     });
-    tip("API 密钥只在当前程序进程中使用。");
+    tip("AI 配置自动保存于本机用户目录，平时做分析无需反复填写。");
+}
+void Workspace::devicePage() {
+    auto drvCard = card(body, "仪器驱动选择（自动滴定仪 & UV-Vis）",
+                        "在这里一次性选好仪器驱动，分析工作流中自动沿用。当前内置虚拟仪器作为测试驱动运行。");
+    const QStringList titIds = {"sim_titrator_v1", "hw_titrator_serial"};
+    const QStringList titNames = {"内置测试驱动 · 虚拟自动电位滴定仪（SIMULATED）",
+                                  "真实滴定仪接口模板（RS-232 / SCPI · 待接入）"};
+    const QStringList uvIds = {"sim_uvvis_v1", "hw_uvvis_visa"};
+    const QStringList uvNames = {"内置测试驱动 · 虚拟 UV-Vis 分光光度计（SIMULATED）",
+                                 "真实 UV-Vis 接口模板（USB / VISA · 待接入）"};
+    auto titBox = select(titNames, qMax(0, titIds.indexOf(titratorDriver)));
+    titBox->setObjectName("titratorDriverSelect");
+    auto uvBox = select(uvNames, qMax(0, uvIds.indexOf(uvVisDriver)));
+    uvBox->setObjectName("uvVisDriverSelect");
+    connect(titBox, &QComboBox::activated, titBox, [this, titIds](int idx) {
+        titratorDriver = titIds.value(idx, "sim_titrator_v1");
+        saveApiSettings();
+        tip(titratorDriver == "sim_titrator_v1"
+                ? "已选择自动滴定仪测试驱动（虚拟仿真）。"
+                : "已选中真实滴定仪接口模板，接入物理设备请参照 docs/drivers.md。",
+            titratorDriver != "sim_titrator_v1");
+    });
+    connect(uvBox, &QComboBox::activated, uvBox, [this, uvIds](int idx) {
+        uvVisDriver = uvIds.value(idx, "sim_uvvis_v1");
+        saveApiSettings();
+        tip(uvVisDriver == "sim_uvvis_v1"
+                ? "已选择 UV-Vis 测试驱动（虚拟仿真）。"
+                : "已选中真实 UV-Vis 接口模板，接入物理设备请参照 docs/drivers.md。",
+            uvVisDriver != "sim_uvvis_v1");
+    });
+    drvCard->addWidget(row({field("自动滴定仪驱动", titBox), field("UV-Vis 分光光度计驱动", uvBox)}, 14));
+    auto statusLbl = label("点击「自检已注册驱动」可实时查看后端驱动注册表状态。", "muted");
+    drvCard->addWidget(statusLbl);
+    drvCard->addWidget(row(
+        {button(
+             "自检已注册驱动",
+             [this, statusLbl] {
+                 if (lab.busy())
+                     return;
+                 request("list_drivers", {}, [this, statusLbl](Obj res) {
+                     const int tCount = res.value("titrator").toArray().size();
+                     const int uCount = res.value("uvvis").toArray().size();
+                     statusLbl->setText(
+                         QStringLiteral("驱动注册表正常：已发现 %1 个滴定仪驱动、%2 个 UV-Vis 驱动（当前启用：%3 / %4）。")
+                             .arg(tCount)
+                             .arg(uCount)
+                             .arg(titratorDriver, uvVisDriver));
+                     tip("设备驱动自检通过。");
+                 });
+             },
+             "secondary", "check"),
+         nullptr}));
+
+    auto docCard = card(body, "真机驱动接入说明",
+                        "接入 Metrohm、Mettler Toledo、Shimadzu、Agilent 等真实设备时，请按统一协议实现并注册。");
+    docCard->addWidget(label("• 接口定义：lab/drivers.py（TitratorDriver / UvVisDriver 抽象基类与注册函数）", "body"));
+    docCard->addWidget(label("• 接入文档：docs/drivers.md（完整生命周期、急停幂等与安全隔离规范）", "body"));
+    docCard->addWidget(label("• 来源隔离：测试驱动标注 SIMULATED，真实硬件驱动标注 MEASURED，互不混淆。", "muted"));
+    action("返回当前项目", [this] { go(p.contains("basis") ? 14 : 0); });
+    tip("设备驱动配置已持久化在本机，平时分析无需重复选择。");
 }

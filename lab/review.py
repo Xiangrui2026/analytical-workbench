@@ -177,9 +177,14 @@ def graph(c):
     for b in channels(c):
         node = label(c, b)
         if c["profile"] == assays.PROFILE:
-            tit = assays.targets(c)[b]["kind"] == "titration"
-            input_label = "NaOH" if tit else node + " 混标"
-            device = "电位滴定仪" if tit else "外标响应"
+            t = assays.targets(c)[b]
+            kind = t["kind"]
+            if kind == "titration":
+                input_label, device = assays.titrant_name(t), "电位/化学滴定仪"
+            elif kind == "colorimetric":
+                input_label, device = node + " 标准色系", "手机比色 / Smart Color"
+            else:
+                input_label, device = node + " 混标", "UV-Vis / 外标响应"
         else:
             input_label = ("NaOH" if b == "acid" else "EDTA") if b in TIT else LABEL[b] + " 工作液"
             device = "滴定仪" if b in TIT else "UV-Vis"

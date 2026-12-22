@@ -57,3 +57,78 @@ def local_balance(points, crossing):
         residualMl=residual,
         reason="accepted" if ok else "range or residual",
     )
+
+
+def _linear_fit(xs, ys):
+    mx, my = fmean(xs), fmean(ys)
+    xx = sum((x - mx) ** 2 for x in xs)
+    yy = sum((y - my) ** 2 for y in ys)
+    if xx <= 1e-18 or yy <= 1e-18:
+        return None
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / xx
+    intercept = my - slope * mx
+    ss_res = sum((y - (slope * x + intercept)) ** 2 for x, y in zip(xs, ys, strict=True))
+    r2 = 1.0 - ss_res / yy
+    return slope, intercept, r2
+
+
+def gran_endpoint(points, v0, mode="acid_base", kw_eff=1e-14):
+    """Gran (1952) potentiometric linearization endpoint estimator.
+
+    Uses G1 = (V0 + V) * 10^(-pH) on the acid branch and G2 = (V0 + V) * 10^(pH - pKw)
+    on the base branch to locate the equivalence volume without relying on a fixed pH cut.
+    """
+    if len(points) < 6 or v0 <= 0:
+        return dict(accepted=False, estimate=None, reason="insufficient data")
+    pkw = -log10(max(float(kw_eff), 1e-20))
+    acid_pts = [(v, (v0 + v) * (10.0 ** (-ph))) for v, ph in points if 1.0 <= ph <= 5.5]
+    base_pts = [(v, (v0 + v) * (10.0 ** (ph - pkw))) for v, ph in points if 8.5 <= ph <= 13.0]
+
+    acid_est = acid_r2 = None
+    if len(acid_pts) >= 3:
+        fit1 = _linear_fit([p[0] for p in acid_pts], [p[1] for p in acid_pts])
+        if fit1 and fit1[0] < -1e-12:
+            acid_est = -fit1[1] / fit1[0]
+            acid_r2 = fit1[2]
+
+    base_est = base_r2 = None
+    if len(base_pts) >= 3:
+        fit2 = _linear_fit([p[0] for p in base_pts], [p[1] for p in base_pts])
+        if fit2 and fit2[0] > 1e-12:
+            base_est = -fit2[1] / fit2[0]
+            base_r2 = fit2[2]
+
+    valid_acid = acid_est is not None and acid_r2 is not None and acid_r2 >= 0.995
+    valid_base = base_est is not None and base_r2 is not None and base_r2 >= 0.995
+    v_min, v_max = points[0][0], points[-1][0]
+    if valid_acid and valid_base:
+        est = 0.5 * (acid_est + base_est)
+    elif valid_acid:
+        est = acid_est
+    elif valid_base:
+        est = base_est
+    else:
+        return dict(
+            accepted=False,
+            estimate=None,
+            acidEstimate=acid_est,
+            baseEstimate=base_est,
+            acidR2=acid_r2,
+            baseR2=base_r2,
+            reason="insufficient linear branch",
+        )
+    bracketed = v_min <= est <= v_max
+    ok = bracketed and (valid_acid or valid_base)
+    return dict(
+        accepted=ok,
+        mode=mode,
+        estimate=est,
+        acidEstimate=acid_est,
+        baseEstimate=base_est,
+        acidR2=round(acid_r2, 6) if acid_r2 is not None else None,
+        baseR2=round(base_r2, 6) if base_r2 is not None else None,
+        acidPoints=len(acid_pts),
+        basePoints=len(base_pts),
+        bracketed=bracketed,
+        reason="accepted" if ok else "out of bracket",
+    )

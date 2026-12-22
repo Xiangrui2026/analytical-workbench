@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 
 from protocol import kit
+from standardization import is_titrant_row, run_standardization
 
 
 def stream(c, stage, index, instrument):
@@ -31,8 +32,9 @@ def prepare(c, stage, manual=None):
     rng = stream(c, stage, 0, "mixer")
     scale = noise_scale(c)
     bias = rng.gauss(0, 0.00035 * scale)
-    results, errors = [], []
+    results, errors, standardizations = [], [], []
     source = "MANUAL_INPUT" if manual is not None else "SIMULATED"
+    manual_stds = manual.get("standardizations") if isinstance(manual, dict) else None
     for row in kit(c)[0]:
         k, v, f = row["key"], row["transfer"], row["final"]
         if manual is None:
@@ -40,6 +42,9 @@ def prepare(c, stage, manual=None):
             final = round(f * (1 + rng.gauss(0, 0.00018 * scale)), 6)
             found = row["strength"] * pipette / final
             standardized = found * (1 + rng.gauss(0, 0.00015 * scale))
+            if is_titrant_row(row):
+                std_rec = run_standardization(c, row, mode="auto", stage=stage, true_mmol_l=found)
+                standardizations.append(std_rec)
         else:
             record = manual.get(k, {})
             try:
@@ -51,6 +56,8 @@ def prepare(c, stage, manual=None):
             if not 0 < pipette < final <= 50000 or not 0 < standardized <= row["strength"]:
                 raise ValueError(row["label"] + " 的体积或标定值不合理。")
             found = row["strength"] * pipette / final
+            if is_titrant_row(row) and isinstance(record.get("standardization"), dict):
+                standardizations.append(record["standardization"])
         delta = 100 * (standardized / row["target"] - 1)
         if (
             max(abs(delta), abs(100 * (found / standardized - 1)), abs(100 * (final / f - 1)))
@@ -68,12 +75,15 @@ def prepare(c, stage, manual=None):
                 origin=source,
             )
         )
+    if isinstance(manual_stds, list) and manual_stds and not standardizations:
+        standardizations = [s for s in manual_stds if isinstance(s, dict)]
     return dict(
         rows=results,
         ok=not errors,
         errors=errors,
         bias=bias if not manual else None,
         source=source,
+        **({"standardizations": standardizations} if standardizations else {}),
         **({"manualInput": manual} if manual is not None else {}),
         stage=stage,
         version="mixer/2",

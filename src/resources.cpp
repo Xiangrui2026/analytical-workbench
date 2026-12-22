@@ -11,6 +11,7 @@
 #include <QFileDialog>
 #include <QHeaderView>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QStandardPaths>
@@ -182,14 +183,170 @@ void Workspace::addMethod() {
 void Workspace::stockPage() {
     auto l = card(body);
     auto scope = select({"真实实验室台账", "模拟试剂柜"}, inventoryDemo ? 1 : 0);
-    scope->setMaximumWidth(235);
+    scope->setMaximumWidth(175);
     connect(scope, &QComboBox::activated, scope, [this](int i) {
         inventoryDemo = i;
         render();
     });
     auto filter = line({}, "按名称、批号或位置过滤");
     auto stock = db.stock(inventoryDemo);
-    l->addWidget(row({scope, filter, button("登记入库", [this] { stockDialog(); }, "primary", "plus")}));
+    auto importCsvBtn = button(
+        "CSV 批量导入",
+        [this] {
+            const QString path = QFileDialog::getOpenFileName(this, "选择试剂台账 CSV 文件", {},
+                                                              "CSV 表格 (*.csv);;所有文件 (*.*)");
+            if (path.isEmpty())
+                return;
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                tip("无法打开所选 CSV 文件。", true);
+                return;
+            }
+            QString text = QString::fromUtf8(f.readAll());
+            if (text.startsWith(QChar(0xFEFF)))
+                text.remove(0, 1);
+            auto splitCsvLine = [](const QString& ln) -> QStringList {
+                QStringList cells;
+                QString cur;
+                bool inQuotes = false;
+                for (int i = 0; i < ln.size(); ++i) {
+                    const QChar c = ln[i];
+                    if (inQuotes) {
+                        if (c == '"' && i + 1 < ln.size() && ln[i + 1] == '"') {
+                            cur += '"';
+                            ++i;
+                        } else if (c == '"') {
+                            inQuotes = false;
+                        } else {
+                            cur += c;
+                        }
+                    } else if (c == '"') {
+                        inQuotes = true;
+                    } else if (c == ',') {
+                        cells << cur.trimmed();
+                        cur.clear();
+                    } else {
+                        cur += c;
+                    }
+                }
+                cells << cur.trimmed();
+                return cells;
+            };
+
+            const QStringList lines = text.split(QRegularExpression("\r\n|\n|\r"), Qt::SkipEmptyParts);
+            if (lines.isEmpty()) {
+                tip("CSV 文件为空。", true);
+                return;
+            }
+            // Detect header row
+            QMap<QString, int> col;
+            const QStringList first = splitCsvLine(lines.first());
+            auto normKey = [](QString h) -> QString {
+                h = h.trimmed().toLower();
+                if (h == "sku" || h == "编码" || h == "物料编码")
+                    return "sku";
+                if (h == "name" || h == "试剂" || h == "试剂名称" || h == "名称")
+                    return "name";
+                if (h == "lot" || h == "批号")
+                    return "lot";
+                if (h == "amount" || h == "qty" || h == "余量" || h == "数量")
+                    return "amount";
+                if (h == "unit" || h == "单位")
+                    return "unit";
+                if (h == "cas")
+                    return "cas";
+                if (h == "strength" || h == "规格" || h == "浓度" || h == "纯度")
+                    return "strength";
+                if (h == "expiry" || h == "有效期" || h == "有效期至")
+                    return "expiry";
+                if (h == "location" || h == "位置" || h == "存放位置")
+                    return "location";
+                return {};
+            };
+            bool hasHeader = false;
+            for (int i = 0; i < first.size(); ++i) {
+                const QString k = normKey(first[i]);
+                if (!k.isEmpty()) {
+                    col[k] = i;
+                    hasHeader = true;
+                }
+            }
+            if (!hasHeader) {
+                // Default column order: sku,name,lot,amount,unit,cas,strength,expiry,location
+                col = {{"sku", 0},      {"name", 1},   {"lot", 2},      {"amount", 3},  {"unit", 4},
+                       {"cas", 5},      {"strength", 6}, {"expiry", 7}, {"location", 8}};
+            }
+
+            auto cellAt = [&](const QStringList& rowCells, const QString& key) -> QString {
+                if (!col.contains(key))
+                    return {};
+                const int idx = col[key];
+                return idx >= 0 && idx < rowCells.size() ? rowCells[idx].trimmed() : QString{};
+            };
+
+            int imported = 0, skipped = 0;
+            const QString defaultExp = QDate::currentDate().addYears(1).toString(Qt::ISODate);
+            for (int r = hasHeader ? 1 : 0; r < lines.size(); ++r) {
+                const QStringList cells = splitCsvLine(lines[r]);
+                const QString name = cellAt(cells, "name");
+                bool okNum = false;
+                const double amt = cellAt(cells, "amount").toDouble(&okNum);
+                if (name.isEmpty() || !okNum || amt < 0) {
+                    ++skipped;
+                    continue;
+                }
+                QString sku = cellAt(cells, "sku");
+                if (sku.isEmpty())
+                    sku = QString("CSV-%1").arg(imported + 1, 3, 10, QChar('0'));
+                QString unit = cellAt(cells, "unit");
+                if (unit.isEmpty())
+                    unit = "mL";
+                QString exp = cellAt(cells, "expiry");
+                if (exp.isEmpty())
+                    exp = defaultExp;
+                db.receive({{"demo", inventoryDemo},
+                            {"sku", sku},
+                            {"name", name},
+                            {"lot", cellAt(cells, "lot")},
+                            {"amount", amt},
+                            {"unit", unit},
+                            {"cas", cellAt(cells, "cas")},
+                            {"strength", cellAt(cells, "strength")},
+                            {"expiry", exp},
+                            {"location", cellAt(cells, "location")}});
+                ++imported;
+            }
+            render();
+            tip(QString("已批量导入 %1 条试剂记录（跳过 %2 行无效数据）。").arg(imported).arg(skipped),
+                imported == 0);
+        },
+        "ghost");
+    importCsvBtn->setObjectName("importStockCsvBtn");
+    auto tplCsvBtn = button(
+        "CSV 模板",
+        [this] {
+            const QString out =
+                QFileDialog::getSaveFileName(this, "导出试剂批量导入 CSV 模板", "chempilot_reagents_template.csv",
+                                             "CSV 表格 (*.csv)");
+            if (out.isEmpty())
+                return;
+            QFile f(out);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                tip("无法写入 CSV 模板文件。", true);
+                return;
+            }
+            const QString sample =
+                "\xEF\xBB\xBF"
+                "编码,试剂,批号,余量,单位,CAS,规格,有效期,位置\n"
+                "STD-NAOH-01,氢氧化钠标准溶液,20260401,500,mL,1310-73-2,0.1000 mol/L,2027-04-01,试剂柜A-01\n"
+                "STD-EDTA-05,EDTA-2Na 标准溶液,20260402,500,mL,6381-92-6,0.0500 mol/L,2027-04-01,试剂柜A-02\n";
+            f.write(sample.toUtf8());
+            f.close();
+            tip("已导出试剂 CSV 导入模板：" + QFileInfo(out).fileName());
+        },
+        "ghost");
+    l->addWidget(row({scope, filter, button("登记入库", [this] { stockDialog(); }, "primary", "plus"), importCsvBtn,
+                      tplCsvBtn}));
     if (stock.isEmpty())
         l->addWidget(label("真实台账尚无记录。可从登记入库开始，或切换到模拟试剂柜查看示例。", "muted"));
     else {

@@ -24,7 +24,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers["Authorization"] == "Bearer synthetic-canary-299"
-        assert payload["model"] == "pilot-test" and payload["stream"] is False
+        assert payload["model"] == "pilot-test" and payload["stream"] is True
         if self.path == "/fail/chat/completions":
             self.data({"error": "synthetic-canary-299"}, 401)
             return

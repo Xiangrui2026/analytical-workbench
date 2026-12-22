@@ -1,3 +1,4 @@
+#include "domain/catalog.h"
 #include "domain/routine.h"
 #include "report.h"
 #include "workspace.h"
@@ -16,8 +17,9 @@
 using namespace ui;
 namespace {
 bool manual(const Obj& p) {
-    return p.value("config").toObject()["titMode"] == "manual" &&
-           !p.value("design").toObject()["manual"].toArray().isEmpty();
+    const auto c = p.value("config").toObject();
+    const auto titM = c.value("titrationMode").toString(c.value("titMode").toString("auto"));
+    return titM == "manual" && !p.value("design").toObject()["manual"].toArray().isEmpty();
 }
 void runTable(QVBoxLayout* l, const Arr& runs, std::function<void(int)> show) {
     if (runs.isEmpty())
@@ -63,8 +65,30 @@ void Workspace::directMeasurement(QString mode) {
             reveal(w->objectName());
         return;
     }
+    sample.remove("prepMode");
+    sample.remove("titrationMode");
+    sample.remove("titMode");
+    sample.remove("uvVisMode");
     sample["execution"] = mode;
     newRoutine(source, routine::configure(source, sample), mode == "auto");
+}
+
+void Workspace::directMeasurementModes(QString prepMode, QString titMode) {
+    if (reached(p) != 6 || p.contains("draft") || p.contains("basis") ||
+        !p.value("runs").toArray().isEmpty())
+        throw std::runtime_error("只能在批准后、首个读数前选择执行方式。");
+    auto source = db.plan(planId(p));
+    auto sample = cfg();
+    const auto curPrep = sample.value("prepMode").toString("auto");
+    const auto curTit = sample.value("titrationMode").toString(sample.value("titMode").toString("auto"));
+    if (prepMode == "auto" && titMode == "auto" && curPrep == "auto" && curTit == "auto") {
+        batch();
+        return;
+    }
+    sample["prepMode"] = prepMode;
+    sample["titrationMode"] = titMode;
+    sample["uvVisMode"] = "instrument_sim";
+    newRoutine(source, routine::configure(source, sample), prepMode == "auto" && titMode == "auto");
 }
 
 void Workspace::batchPage() {
@@ -72,18 +96,83 @@ void Workspace::batchPage() {
     auto runs = p.value("runs").toArray();
     int n = c.value("n").toInt(), count = runs.size();
     bool ended = p.contains("summary");
-    if (p.contains("designer") && !running && !count && !ended) {
-        auto pick = card(body, "选择本次测定方式",
-                         "沿用已批准方法。切换方式会为同一样品独立备料，保留原始预实验和验证，无需再设计。",
-                         "mint");
-        auto hand = button("人工 SOP 测定", [this] { directMeasurement("manual"); }, "secondary", "file");
+    const auto dObj = p.value("design").toObject();
+    if (ended && !p.value("summary").toObject().value("ok").toBool()) {
+        const auto failList = strings(p.value("summary").toObject().value("failures").toArray()).join("；");
+        auto failCard = card(body, "本次测定未通过质控",
+                             failList.isEmpty() ? "请查看质控与诊断明细，或携带失败数据返回重新设计。" : failList,
+                             "warning");
+        auto retryBtn = button(
+            "本次测定未通过质控 · 携带失败数据返回重新设计",
+            [this, failList] {
+                p["pilotFailureFeedback"] =
+                    failList.isEmpty() ? QString("正式测定未通过质控，请根据失败数据调整方案并重新预实验。") : failList;
+                save();
+                go(0);
+            },
+            "primary", "ai");
+        retryBtn->setObjectName("batchFailRedesignBtn");
+        failCard->addWidget(row({retryBtn, nullptr}));
+    }
+    const bool requiresPhoto = dObj.value("executionModes").toObject().value("colorimetricRequiresPhoto").toBool();
+    const bool hasPhoto = p.contains("photo") && !p.value("photo").toObject().isEmpty();
+    if (requiresPhoto && !ended) {
+        auto gate = card(body, "手机比色 · 必须上传照片分析",
+                         "手机比色测定需要上传并分析实拍比色照片，不能用自动模拟代替实拍。", "card");
+        gate->addWidget(row({badge(hasPhoto ? "已关联照片分析结果" : "待上传比色照片",
+                                   hasPhoto ? "good" : "warning"),
+                             button("上传照片 / 打开 Smart Color 图像分析", [this] { openSmartColor(); },
+                                    hasPhoto ? "secondary" : "primary", "photo"),
+                             nullptr},
+                            10));
+        if (hasPhoto)
+            gate->addWidget(label("照片结果：" + p.value("photo").toObject().value("result").toString(), "body"));
+    }
+    if (p.contains("designer") && !running && !count && !ended && !requiresPhoto) {
+        const auto d = p.value("design").toObject();
+        const auto execModes = d.value("executionModes").toObject();
+        const auto resolved = catalog::resolve(c);
+        const bool hasTit = execModes.contains("hasTitration") ? execModes.value("hasTitration").toBool()
+                                                               : resolved.hasTitration();
+        const bool hasUv = execModes.contains("hasUvVis") ? execModes.value("hasUvVis").toBool()
+                                                          : resolved.hasOptics();
+        auto pick = card(body, "选择本次测定方式（配液与滴定可自由组合）",
+                         "沿用已批准方法。切换模式会为同一样品独立备料，保留原始预实验和验证，无需再设计。");
+        auto prepSel = select({"自动仪器配液（模拟接口）", "手动配液（人工 SOP）"},
+                              c.value("prepMode") == "manual" ? 1 : 0);
+        prepSel->setObjectName("batchPrepMode");
+        auto titSel = select({"自动仪器滴定（模拟接口）", "手动滴定（人工 SOP）"},
+                             c.value("titrationMode").toString(c.value("titMode").toString()) == "manual" ? 1 : 0);
+        titSel->setObjectName("batchTitMode");
+        QList<QWidget*> cols{field("① 配液方式", prepSel)};
+        if (hasTit) {
+            cols << field("② 滴定方式", titSel);
+        } else {
+            delete titSel;
+            titSel = nullptr;
+        }
+        pick->addWidget(row(cols, 14));
+        if (hasUv) {
+            auto uvBadge = badge("UV-Vis 仪器测定（模拟接口 · 固定仪器）", "good");
+            uvBadge->setObjectName("batchUvBadge");
+            pick->addWidget(row({label("UV-Vis 通道", "field", false), uvBadge, nullptr}));
+        }
+        auto startMixed = button(
+            "按所选模式开始测定",
+            [this, prepSel, titSel] {
+                directMeasurementModes(prepSel->currentIndex() == 1 ? "manual" : "auto",
+                                       titSel && titSel->currentIndex() == 1 ? "manual" : "auto");
+            },
+            "primary", "play");
+        startMixed->setObjectName("startBatchWithModes");
+        auto hand = button("全人工 SOP 测定", [this] { directMeasurement("manual"); }, "secondary", "file");
         hand->setObjectName("measureManual");
-        auto autoRun = button("全自动测定", [this] { directMeasurement("auto"); }, "primary", "play");
+        auto autoRun = button("全自动测定", [this] { directMeasurement("auto"); }, "secondary", "play");
         autoRun->setObjectName("measureAuto");
-        pick->addWidget(row({hand, autoRun, nullptr, button("用新样品测定", [this] {
+        pick->addWidget(row({startMixed, autoRun, hand, nullptr, button("用新样品测定", [this] {
                                  selectedPlan = planId(p);
                                  go(14);
-                             })}));
+                             }, "ghost")}));
     }
     auto l = card(body);
     progress = new QProgressBar;
@@ -106,6 +195,7 @@ void Workspace::batchPage() {
         auto input =
             card(body, "第 " + QString::number(count + 1) + " 次人工测定",
                  "逐次输入实际读数。滴定的独立核查净耗为 8 mL，加标当量为 2 mL。光度参数请查看操作规程。");
+        beginnerSopCard(body, p.value("design").toObject(), "measure", false);
         input->addWidget(button(
             "查看本批 SOP", [this] { dialogText(this, "人工测定 SOP", report::steps(p).join("\n\n")); }));
         labsheet(input, "batch", 1);
@@ -134,6 +224,7 @@ void Workspace::batchPage() {
                  "ghost", "file"),
              nullptr}));
     }
+    memoryNoteBar(body, "正式测定");
     tip("暂停在当前重复完成后生效。停止会放弃尚未完成的读数。");
     if (ended)
         action("查看报告", [this] { go(7); });
@@ -149,11 +240,12 @@ void Workspace::batchPage() {
             !paused, "");
     } else
         action(
-            count >= n  ? "继续数据处理"
-            : manual(p) ? "保存本次读数"
-            : count     ? "继续执行"
-                        : "开始自动测定",
-            [this] { batch(); }, true, "play");
+            requiresPhoto && !hasPhoto ? "请先上传比色照片"
+            : count >= n               ? "继续数据处理"
+            : manual(p)                ? "保存本次读数"
+            : count                    ? "继续执行"
+                                       : "开始自动测定",
+            [this] { batch(); }, !(requiresPhoto && !hasPhoto), "play");
 }
 
 void Workspace::batch() {
@@ -173,6 +265,13 @@ void Workspace::batch() {
     }
     if (manual(p))
         manualRows(1);
+    else if (existing.isEmpty()) {
+        auto c = p.value("config").toObject();
+        if (!promptTestDriverParams("正式测定", c))
+            return;
+        p["config"] = c;
+        save();
+    }
     running = true;
     paused = false;
     action(
@@ -368,6 +467,7 @@ void Workspace::reportPage() {
         render(7);
         QTimer::singleShot(0, this, [this, y] { scroll->verticalScrollBar()->setValue(y); });
     });
+    memoryNoteBar(body, "结果报告");
     tip("已保存原始曲线、判据、仪器配置、审批和引用。");
     action(ok ? "复用方案测新样品" : "复查停用方案", [this] { nextBatch(); }, true, "plus");
 }

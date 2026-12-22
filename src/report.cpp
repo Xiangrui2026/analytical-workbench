@@ -37,12 +37,77 @@ void procedure(Paper& out, const Obj& p) {
                     " " + asText(r.value("unit"));
     }
     out.para(lots.join("      "), 18, sub);
+    const auto stds = p.value("prep").toObject().value("standardizations").toArray();
+    if (!stds.isEmpty()) {
+        out.heading("滴定液标定记录");
+        QList<QStringList> stdRows;
+        for (const auto& v : stds) {
+            const auto r = v.toObject();
+            QStringList reps;
+            for (const auto& rep : r.value("replicates").toArray()) {
+                const auto o = rep.toObject();
+                reps << QString("%1 mg / %2 mL → %3")
+                            .arg(num(o.value("massMg")), num(o.value("volumeMl")), num(o.value("mmolL")));
+            }
+            stdRows << QStringList{asText(r.value("name")),
+                                   asText(r.value("primaryStandard")),
+                                   r.value("mode") == "manual" ? "手动标定 (MANUAL)" : "自动标定 (SIMULATED)",
+                                   num(r.value("meanMmolL")) + " mmol/L",
+                                   num(r.value("rsdPct")) + " %",
+                                   r.value("ok").toBool() ? "通过" : "超限"};
+            if (!reps.isEmpty())
+                out.para(asText(r.value("name")) + " 3 次平行：" + reps.join("   |   "), 17, sub);
+        }
+        out.table({"滴定液", "基准物质", "标定方式", "实测浓度", "RSD", "结论"}, stdRows,
+                  {18, 22, 22, 16, 10, 12});
+    } else {
+        const auto stdSpecs = p.value("design").toObject().value("standardizationSpecs").toArray();
+        if (!stdSpecs.isEmpty()) {
+            out.heading("滴定液标定预案（配液环节）");
+            for (const auto& v : stdSpecs) {
+                const auto s = v.toObject();
+                out.para(asText(s.value("name")) + "  ·  基准物：" + asText(s.value("primaryStandard")) +
+                             "（推荐约 " + num(s.value("recommendedMassMg")) + " mg，预计耗 " +
+                             num(s.value("expectedVolumeMl")) + " mL）  ·  终点：" + asText(s.value("endpoint")),
+                         18, sub);
+            }
+        }
+    }
     if (c.value("uvMode") == "manual" && catalog::resolve(c).hasOptics())
         out.para("光度数据为人工输入，未生成合成光谱。", 18, sub);
     out.heading("分样与操作规程");
     int index = 0;
     for (auto s : steps(p))
         out.para(QString("%1    ").arg(++index, 2, 10, QChar('0')) + s, 20);
+    const auto guide = p.value("design").toObject().value("beginnerSopGuide").toArray();
+    if (!guide.isEmpty()) {
+        out.heading("手把手一对一基元操作指南（对应玻璃仪器 · 零基础打印版）");
+        int gIdx = 0;
+        for (const auto& item : guide) {
+            const auto s = item.toObject();
+            out.para(QString("第 %1 步  ").arg(++gIdx) + s.value("title").toString(), 20, green, true);
+            if (!s.value("glassware").toString().isEmpty())
+                out.para("对应玻璃仪器与器材：" + s.value("glassware").toString(), 18, sub, true);
+            out.para(s.value("action").toString(), 19);
+            if (!s.value("tip").toString().isEmpty())
+                out.para("避坑提示：" + s.value("tip").toString(), 18, amber);
+            if (!s.value("check").toString().isEmpty())
+                out.para("完成核对：" + s.value("check").toString(), 18, sub);
+        }
+    }
+    const auto prec = p.value("design").toObject().value("precisionEstimate").toObject();
+    if (!prec.isEmpty()) {
+        out.heading("后台动态模拟精度估算（Monte-Carlo · k=2 · SIMULATED）");
+        out.para(QStringLiteral("预计系统偏差 %1%   ·   预计精密度 RSD %2%   ·   扩展不确定度 U(k=2) ±%3%   ·   %4")
+                     .arg(prec.value("predictedBiasPct").toDouble(), 0, 'f', 2)
+                     .arg(prec.value("predictedRsdPct").toDouble(), 0, 'f', 2)
+                     .arg(prec.value("expandedUncertaintyPct").toDouble(), 0, 'f', 2)
+                     .arg(prec.value("gradeZh").toString()),
+                 19, green, true);
+        out.para("主要误差瓶颈：" + prec.value("dominantSourceZh").toString(), 18, sub);
+        if (!prec.value("optimizationTipZh").toString().isEmpty())
+            out.para(prec.value("optimizationTipZh").toString(), 18, sub);
+    }
     const auto strategy = p.value("design").toObject().value("strategy").toObject();
     if (!strategy.isEmpty()) {
         out.heading("分析路径与确认条件");
@@ -66,6 +131,24 @@ void procedure(Paper& out, const Obj& p) {
         out.para(state.value("selection").toObject().value("reason").toString(), 19);
         out.para(state.value("judgment").toObject().value("reason").toString(), 19);
         out.para("复核重点  " + state.value("judgment").toObject().value("review").toString(), 19, sub);
+    }
+    if (!p.value("methodNote").toString().trimmed().isEmpty())
+        out.para("方法备注   " + p.value("methodNote").toString().trimmed(), 19, sub);
+    const auto flagged = p.value("knownIssues").toArray().isEmpty() ? p.value("flaggedIssues").toArray()
+                                                                    : p.value("knownIssues").toArray();
+    if (!flagged.isEmpty()) {
+        out.heading("已标记实验问题与迭代反馈");
+        for (const auto& item : flagged) {
+            const auto o = item.toObject();
+            out.para("• " + asText(o.value("issue")) +
+                         (o.value("boundaryCondition").toString().isEmpty()
+                              ? QString{}
+                              : "（边界：" + o.value("boundaryCondition").toString() + "）") +
+                         (o.value("adjustment").toString().isEmpty()
+                              ? QString{}
+                              : "  →  调整：" + o.value("adjustment").toString()),
+                     18, amber);
+        }
     }
     if (p.contains("sopNote"))
         out.para("人工意见   " + p.value("sopNote").toString(), 19, sub);
@@ -92,14 +175,17 @@ void describe(Paper& out, const Obj& p) {
                  "      操作人 " + asText(c.value("operator")) + "      基质 " + asText(c.value("matrix")),
              20, sub);
     auto method = catalog::resolve(c);
-    out.para("配液 " + QString(c.value("prepMode") == "manual" ? "人工录入" : "自动模拟") + "    滴定 " +
-                 (!catalog::resolve(c).hasTitration() ? "不适用"
-                  : c.value("titMode") == "manual"    ? "人工录入"
-                                                      : "自动模拟") +
-                 (method.id == "composed" ? "    外标 " : "    光度 ") +
+    const QString titMode = c.value("titrationMode").toString(c.value("titMode").toString("auto"));
+    const bool uvInstrumentSim = c.value("uvVisMode") == "instrument_sim" || c.value("uvMode") != "manual";
+    out.para("配液 " + QString(c.value("prepMode") == "manual" ? "手动配液（人工 SOP）" : "自动仪器配液（模拟接口）") +
+                 "    滴定 " +
+                 (!method.hasTitration() ? "不适用"
+                  : titMode == "manual"  ? "手动滴定（人工 SOP）"
+                                         : "自动仪器滴定（模拟接口）") +
+                 (method.id == "composed" ? "    外标/光度 " : "    UV-Vis ") +
                  (!method.hasOptics() && !method.channels.contains("curve") ? "不适用"
-                  : c.value("uvMode") == "manual"                           ? "人工录入"
-                                                                            : "自动模拟") +
+                  : uvInstrumentSim                                         ? "UV-Vis 仪器（模拟接口）"
+                                                                            : "人工录入") +
                  "    误差档 " + asText(c.value("scenario")) + "    随机种子 " +
                  QString::number(c.value("seed").toInt()),
              19, sub);

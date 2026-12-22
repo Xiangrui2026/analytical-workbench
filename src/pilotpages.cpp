@@ -1,9 +1,11 @@
+#include "domain/catalog.h"
 #include "report.h"
 #include "workspace.h"
 
 #include <QFileDialog>
 #include <QHeaderView>
 #include <QJsonDocument>
+#include <QMessageBox>
 #include <QScrollBar>
 #include <QTimer>
 #include <cmath>
@@ -153,8 +155,425 @@ bool Workspace::pilotSelectionActive() const {
 void Workspace::choosePilot(const Obj& state, QString mode) {
     if (!pilotSelectionActive() || state.value("stage") != "pilot")
         throw std::runtime_error("请先查看当前仿真结果。");
-    designTurn({{"state", state}, {"pilotMode", mode}});
+    Obj nextState = state;
+    if (mode != "manual") {
+        auto trial = nextState.value("trial").toObject();
+        auto tCfg = trial.value("config").toObject();
+        if (!promptTestDriverParams("预实验", tCfg))
+            return;
+        trial["config"] = tCfg;
+        nextState["trial"] = trial;
+    }
+    designTurn({{"state", nextState}, {"pilotMode", mode}});
     tip(mode == "manual" ? "正在生成配液与预实验记录表…" : "正在模拟配液、预实验及独立验证…");
+}
+void Workspace::choosePilotModes(const Obj& state, QString prepMode, QString titMode) {
+    if (!pilotSelectionActive() || state.value("stage") != "pilot")
+        throw std::runtime_error("请先查看当前仿真结果。");
+    Obj nextState = state;
+    if (prepMode == "auto" || titMode == "auto") {
+        auto trial = nextState.value("trial").toObject();
+        auto tCfg = trial.value("config").toObject();
+        if (!promptTestDriverParams("预实验", tCfg))
+            return;
+        trial["config"] = tCfg;
+        nextState["trial"] = trial;
+    }
+    designTurn({{"state", nextState},
+                {"prepMode", prepMode},
+                {"titrationMode", titMode},
+                {"uvVisMode", "instrument_sim"}});
+    tip(prepMode == "manual" ? "正在生成手动配液记录表（后续仪器测定将按所选模式执行）…"
+        : titMode == "manual" ? "正在执行自动仪器配液（模拟接口），完成后进入手动滴定…"
+                              : "正在模拟配液、预实验及独立验证…");
+}
+void Workspace::beginnerSopCard(QVBoxLayout* host, const Obj& design, const QString& stageFilter,
+                                bool startCollapsed, const Obj& exportSource) {
+    const auto allSteps = design.value("beginnerSopGuide").toArray();
+    if (allSteps.isEmpty())
+        return;
+    Arr filtered;
+    for (const auto& item : allSteps) {
+        const auto obj = item.toObject();
+        const auto st = obj.value("stage").toString();
+        if (stageFilter.isEmpty() || st == stageFilter || st == "qc" ||
+            obj.value("source").toString() == "ai_guided")
+            filtered.append(obj);
+    }
+    if (filtered.isEmpty())
+        filtered = allSteps;
+
+    auto box = card(host, "手把手一对一基元操作指南（零基础向导）",
+                    "按步骤对应玻璃仪器逐条操作即可完成实验；支持一键导出打印版《操作指南 PDF》。");
+    auto holder = new QWidget;
+    auto list = new QVBoxLayout(holder);
+    list->setContentsMargins(0, 4, 0, 0);
+    list->setSpacing(10);
+    int displayIdx = 0;
+    for (const auto& item : filtered) {
+        const auto s = item.toObject();
+        ++displayIdx;
+        auto stepFrame = new QFrame;
+        stepFrame->setStyleSheet(
+            "QFrame { background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; }");
+        auto sl = new QVBoxLayout(stepFrame);
+        sl->setContentsMargins(14, 12, 14, 12);
+        sl->setSpacing(6);
+
+        QList<QWidget*> headWidgets{
+            badge(QStringLiteral("第 %1 步").arg(displayIdx), "ok"),
+            label(s.value("title").toString(), "heading"),
+        };
+        if (s.value("source").toString() == "ai_guided")
+            headWidgets << badge("AI 专属指导", "info");
+        headWidgets << nullptr;
+        sl->addWidget(row(headWidgets, 8));
+
+        const auto glass = s.value("glassware").toString();
+        if (!glass.isEmpty()) {
+            auto gLbl = label("对应器材与玻璃仪器：" + glass, "micro");
+            gLbl->setStyleSheet("color:#0F766E; background:#F0FDFA; border:1px solid #CCFBF1; "
+                                "border-radius:6px; padding:4px 9px;");
+            gLbl->setWordWrap(true);
+            sl->addWidget(gLbl);
+        }
+
+        auto act = label(s.value("action").toString(), "body");
+        act->setWordWrap(true);
+        sl->addWidget(act);
+
+        const auto tipText = s.value("tip").toString();
+        if (!tipText.isEmpty()) {
+            auto tipLbl = label("避坑提示：" + tipText, "micro");
+            tipLbl->setStyleSheet("color:#92400E; background:#FFFBEB; border:1px solid #FDE68A; "
+                                  "border-radius:6px; padding:5px 9px;");
+            tipLbl->setWordWrap(true);
+            sl->addWidget(tipLbl);
+        }
+        const auto chkText = s.value("check").toString();
+        if (!chkText.isEmpty()) {
+            auto chkLbl = label("完成核对：" + chkText, "micro");
+            chkLbl->setStyleSheet("color:#065F46; background:#ECFDF5; border:1px solid #A7F3D0; "
+                                  "border-radius:6px; padding:5px 9px;");
+            chkLbl->setWordWrap(true);
+            sl->addWidget(chkLbl);
+        }
+        const auto fillText = s.value("fillGuide").toString();
+        if (!fillText.isEmpty()) {
+            auto fillLbl = label("填表指引：" + fillText, "micro");
+            fillLbl->setStyleSheet("color:#0F766E; background:#E6F4F1; border:1px solid #99F6E4; "
+                                   "border-radius:6px; padding:5px 9px; font-weight:600;");
+            fillLbl->setWordWrap(true);
+            sl->addWidget(fillLbl);
+        }
+        list->addWidget(stepFrame);
+    }
+    holder->setVisible(!startCollapsed);
+    auto toggle = button(
+        startCollapsed ? QStringLiteral("展开一对一指南（共 %1 步）").arg(filtered.size()) : "收起操作指南",
+        []() {}, "ghost");
+    QObject::connect(toggle, &QPushButton::clicked, toggle, [toggle, holder, count = filtered.size()] {
+        const bool next = !holder->isVisible();
+        holder->setVisible(next);
+        toggle->setText(next ? "收起操作指南" : QStringLiteral("展开一对一指南（共 %1 步）").arg(count));
+    });
+    auto exportPdf = button(
+        "导出操作指南 PDF",
+        [this, design, exportSource] {
+            auto dest = QFileDialog::getSaveFileName(this, "导出实验操作指南 PDF",
+                                                     "ChemPilot-操作指南-SOP.pdf", "PDF 文档 (*.pdf)");
+            if (dest.isEmpty())
+                return;
+            Obj snap = exportSource.isEmpty() ? p : exportSource;
+            if (!snap.contains("design"))
+                snap["design"] = design;
+            if (report::sop(snap, dest))
+                tip("已导出操作指南 PDF：" + dest);
+            else
+                QMessageBox::warning(this, "导出失败", "无法写入 PDF 文件，请检查目标路径是否被占用。");
+        },
+        "secondary", "file");
+    exportPdf->setObjectName("exportSopGuidePdf");
+    box->addWidget(row({toggle, exportPdf, nullptr}, 10));
+    box->addWidget(holder);
+}
+void Workspace::precisionEstimateCard(QVBoxLayout* host, const Obj& design, const Obj& config) {
+    const auto est = design.value("precisionEstimate").toObject();
+    if (est.isEmpty())
+        return;
+    auto box = card(host, "后台动态模拟精度估算（Monte-Carlo · k=2）",
+                    "后台自动运行 L4 动态物理仿真（滴定滞后过冲 / 杂散光非线性 / 称样移液误差传播），实时评估预计精度与误差瓶颈。");
+    auto holder = new QWidget;
+    auto inner = new QVBoxLayout(holder);
+    inner->setContentsMargins(0, 0, 0, 0);
+    inner->setSpacing(10);
+
+    auto populate = [inner](const Obj& data) {
+        while (auto* item = inner->takeAt(0)) {
+            if (item->widget())
+                item->widget()->deleteLater();
+            delete item;
+        }
+        const double bias = data.value("predictedBiasPct").toDouble();
+        const double rsd = data.value("predictedRsdPct").toDouble();
+        const double uExp = data.value("expandedUncertaintyPct").toDouble();
+        const int trials = data.value("trials").toInt(48);
+        const QString grade = data.value("gradeZh").toString();
+        const QString tone = uExp <= 1.5 ? "ok" : uExp <= 4.0 ? "warn" : "bad";
+
+        auto makeChip = [](const QString& title, const QString& val, const QString& sub) {
+            auto f = new QFrame;
+            f->setStyleSheet("QFrame { background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; }");
+            auto fl = new QVBoxLayout(f);
+            fl->setContentsMargins(12, 10, 12, 10);
+            fl->setSpacing(2);
+            fl->addWidget(label(title, "micro"));
+            fl->addWidget(label(val, "heading"));
+            fl->addWidget(label(sub, "micro"));
+            return static_cast<QWidget*>(f);
+        };
+        inner->addWidget(row({makeChip("预计系统偏差", QString::number(bias, 'f', 2) + " %", "含动态过冲/杂散光"),
+                              makeChip("预计精密度 RSD", QString::number(rsd, 'f', 2) + " %",
+                                       QStringLiteral("N = %1 次动态模拟").arg(trials)),
+                              makeChip("扩展不确定度 U", "±" + QString::number(uExp, 'f', 2) + " %", "k = 2（95% 置信）")},
+                             12));
+        inner->addWidget(row({badge(grade, tone), badge("SIMULATED · 动态预估", "info"),
+                              label("主要误差瓶颈：" + data.value("dominantSourceZh").toString(), "heading"),
+                              nullptr},
+                             8));
+        QStringList parts;
+        for (const auto& bItem : data.value("breakdown").toArray()) {
+            const auto bObj = bItem.toObject();
+            parts << QStringLiteral("%1 %2%").arg(bObj.value("source").toString()).arg(bObj.value("pct").toDouble(), 0, 'f', 0);
+        }
+        if (!parts.isEmpty())
+            inner->addWidget(label("方差贡献分解：" + parts.join("   ·   "), "muted"));
+        const auto actSum = data.value("activitySummary").toObject();
+        if (!actSum.isEmpty() && !actSum.value("summaryZh").toString().isEmpty()) {
+            inner->addWidget(row({badge(actSum.value("labelZh").toString("活度修正"), "good"),
+                                  label(actSum.value("summaryZh").toString(), "micro"), nullptr},
+                                 8));
+        }
+        const auto optTip = data.value("optimizationTipZh").toString();
+        if (!optTip.isEmpty()) {
+            auto tipLbl = label(optTip, "micro");
+            tipLbl->setStyleSheet("color:#0F766E; background:#F0FDFA; border:1px solid #CCFBF1; "
+                                  "border-radius:6px; padding:6px 10px;");
+            tipLbl->setWordWrap(true);
+            inner->addWidget(tipLbl);
+        }
+    };
+    populate(est);
+    box->addWidget(holder);
+
+    auto rerun = button(
+        "后台高精度重算（N=120）",
+        [this, config, populate] {
+            if (lab.busy())
+                return;
+            tip("正在后台运行 N=120 次动态物理仿真估算精度…");
+            request("estimate_precision", {{"config", config}, {"trials", 120}},
+                    [this, populate](Obj fresh) {
+                        populate(fresh);
+                        tip("后台动态模拟精度估算已更新（N=120）。");
+                    });
+        },
+        "secondary", "chart");
+    rerun->setObjectName("rerunPrecisionSim");
+    box->addWidget(row({rerun, label(est.value("disclaimer").toString(), "micro"), nullptr}, 10));
+}
+Arr Workspace::standardizationsForPrep() const {
+    Arr out;
+    const auto saved = p.value("stdResults").toObject();
+    for (auto it = saved.begin(); it != saved.end(); ++it)
+        if (it.value().toObject().value("ok").toBool())
+            out.append(it.value());
+    return out;
+}
+void Workspace::standardizationCard(QVBoxLayout* host, const Obj& design, const Obj& config) {
+    const auto specs = design.value("standardizationSpecs").toArray();
+    Arr needed;
+    for (const auto& item : specs)
+        if (item.toObject().value("needsStandardization").toBool(true))
+            needed.append(item);
+    if (needed.isEmpty())
+        return;
+    const bool manualPrep = config.value("prepMode") == "manual";
+    auto box = card(host, "滴定液标定（配液中的必要步骤）",
+                    manualPrep ? "手动配液：用基准物质标定滴定液，填入 3 次平行结果后点「计算标定浓度并回填」。"
+                               : "自动配液：机器会用基准物质自动完成标定；也可先点「一键自动标定」预览结果。",
+                    "card");
+    box->setSpacing(10);
+    for (const auto& item : needed) {
+        const auto spec = item.toObject();
+        const QString sku = spec.value("sku").toString(spec.value("key").toString());
+        const QString key = spec.value("key").toString(sku);
+        auto sub = new QFrame;
+        sub->setObjectName("stepsStrip");
+        auto sl = column(sub, 12, 8);
+        auto modeSel = select({"自动机器标定（模拟接口）", "手动滴定标定（人工 SOP）"}, manualPrep ? 1 : 0);
+        modeSel->setObjectName("stdMode_" + sku);
+        modeSel->setMaximumWidth(260);
+        sl->addWidget(row({label(spec.value("name").toString() + "  ·  目标 " +
+                                     showNumber(spec.value("targetMmolL")) + " mmol/L",
+                                 "heading"),
+                           nullptr, modeSel},
+                          8));
+        sl->addWidget(label("基准物：" + spec.value("primaryStandard").toString() + "  ·  推荐称量约 " +
+                                showNumber(spec.value("recommendedMassMg"), 5) + " mg  ·  预计耗 " +
+                                showNumber(spec.value("expectedVolumeMl")) + " mL",
+                            "body"));
+        sl->addWidget(label("指示剂：" + spec.value("indicator").toString() + "    终点：" +
+                                spec.value("endpoint").toString(),
+                            "muted"));
+        sl->addWidget(label("计算：" + spec.value("formulaText").toString(), "micro"));
+        auto resultBox = new QWidget;
+        auto rl = column(resultBox, 0, 6);
+        auto showResult = [this, rl](const Obj& r) {
+            while (auto it = rl->takeAt(0)) {
+                if (it->widget())
+                    it->widget()->deleteLater();
+                delete it;
+            }
+            if (r.isEmpty())
+                return;
+            const bool ok = r.value("ok").toBool();
+            const QString origin = r.value("origin").toString();
+            rl->addWidget(row({badge(ok ? "标定通过" : "标定未通过", ok ? "good" : "warning"),
+                               badge(origin == "SIMULATED" ? "SIMULATED · 模拟接口" : "MANUAL · 未验证",
+                                     "neutral"),
+                               label("实测浓度 " + showNumber(r.value("meanMmolL"), 6) + " mmol/L  ·  RSD " +
+                                         showNumber(r.value("rsdPct"), 3) + " %",
+                                     "body"),
+                               nullptr},
+                              8));
+            if (!r.value("summary").toString().isEmpty())
+                rl->addWidget(label(r.value("summary").toString(), "micro"));
+        };
+        showResult(p.value("stdResults").toObject().value(sku).toObject());
+        sl->addWidget(resultBox);
+
+        auto store = [this, sku, key, showResult](Obj r) {
+            auto all = p.value("stdResults").toObject();
+            all[sku] = r;
+            remember("stdResults", all, "记录滴定液标定 " + sku);
+            showResult(r);
+            if (r.value("ok").toBool() && entryTable && entryTable->property("isPrep").toBool()) {
+                const auto rows = entryTable->property("rows").toJsonArray();
+                for (int idx = 0; idx < rows.size() && idx < entryTable->rowCount(); ++idx) {
+                    const auto rowObj = rows.at(idx).toObject();
+                    if (rowObj.value("key").toString() == key || rowObj.value("sku").toString() == sku) {
+                        if (auto cell = entryTable->item(idx, 4))
+                            cell->setText(showNumber(r.value("meanMmolL"), 6));
+                        tip("已将标定实测浓度 " + showNumber(r.value("meanMmolL"), 6) +
+                            " mmol/L 自动回填至下方配液表。");
+                        break;
+                    }
+                }
+            }
+        };
+
+        auto autoPane = new QWidget;
+        auto autoL = column(autoPane, 0, 6);
+        auto autoBtn = button(
+            "一键自动标定并回填浓度",
+            [this, config, sku, store] {
+                request("standardize_titrant", {{"config", config}, {"sku", sku}, {"mode", "auto"}},
+                        [store](Obj r) { store(r); });
+            },
+            "primary", "play");
+        autoBtn->setObjectName("stdAuto_" + sku);
+        autoL->addWidget(row({autoBtn, nullptr}));
+
+        auto manualPane = new QWidget;
+        auto manL = column(manualPane, 0, 8);
+        auto grid = new QTableWidget(3, 2);
+        grid->setObjectName("stdTable_" + sku);
+        grid->setHorizontalHeaderLabels({"基准物实际质量 (mg)", "滴定净耗体积 (mL)"});
+        grid->setVerticalHeaderLabels({"平行 1", "平行 2", "平行 3"});
+        grid->setMaximumHeight(150);
+        grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        const auto prev = p.value("stdResults").toObject().value(sku).toObject().value("replicates").toArray();
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 2; ++j) {
+                const auto rep = prev.at(i).toObject();
+                const auto v = rep.value(j == 0 ? "massMg" : "volumeMl");
+                grid->setItem(i, j, new QTableWidgetItem(v.isDouble() ? showNumber(v, 8) : QString{}));
+            }
+        manL->addWidget(grid);
+        auto calc = button(
+            "计算标定浓度并回填",
+            [this, config, sku, grid, store] {
+                Arr reps;
+                for (int i = 0; i < 3; ++i) {
+                    Obj rep;
+                    for (int j = 0; j < 2; ++j) {
+                        bool ok = false;
+                        const double v = grid->item(i, j)->text().trimmed().toDouble(&ok);
+                        if (!ok || !std::isfinite(v) || v <= 0) {
+                            grid->setCurrentCell(i, j);
+                            throw std::runtime_error(
+                                QString("平行 %1 的「%2」缺失或不是有效正数。")
+                                    .arg(i + 1)
+                                    .arg(grid->horizontalHeaderItem(j)->text())
+                                    .toStdString());
+                        }
+                        rep[j == 0 ? "massMg" : "volumeMl"] = v;
+                    }
+                    reps.append(rep);
+                }
+                request("standardize_titrant",
+                        {{"config", config}, {"sku", sku}, {"mode", "manual"}, {"replicates", reps}},
+                        [store](Obj r) { store(r); });
+            },
+            "primary", "check");
+        calc->setObjectName("stdCalc_" + sku);
+        auto sopBtn = button(
+            "导出标定 SOP PDF",
+            [this, design] {
+                auto dest = QFileDialog::getSaveFileName(this, "导出标定 SOP PDF", "ChemPilot-标定-SOP.pdf",
+                                                         "PDF 文档 (*.pdf)");
+                if (dest.isEmpty())
+                    return;
+                Obj snap = p;
+                if (!snap.contains("design"))
+                    snap["design"] = design;
+                if (!report::sop(snap, dest))
+                    throw std::runtime_error("无法写入 PDF 文件，请检查目标路径。");
+                tip("已导出标定 SOP：" + dest);
+            },
+            "secondary", "file");
+        manL->addWidget(row({calc, sopBtn, nullptr}));
+        auto steps = new QWidget;
+        auto stl = column(steps, 0, 4);
+        int n = 0;
+        for (const auto& s : spec.value("sopSteps").toArray()) {
+            const auto o = s.toObject();
+            stl->addWidget(label(QString("%1. %2：%3").arg(++n).arg(o.value("title").toString(),
+                                                              o.value("action").toString()),
+                                 "muted"));
+            if (!o.value("fillGuide").toString().isEmpty())
+                stl->addWidget(label("   → " + o.value("fillGuide").toString(), "status"));
+        }
+        steps->hide();
+        auto toggle = button("展开标定操作步骤", [] {}, "ghost");
+        connect(toggle, &QPushButton::clicked, toggle, [toggle, steps] {
+            steps->setVisible(steps->isHidden());
+            toggle->setText(steps->isHidden() ? "展开标定操作步骤" : "收起标定操作步骤");
+        });
+        manL->addWidget(toggle);
+        manL->addWidget(steps);
+
+        autoPane->setVisible(!manualPrep);
+        manualPane->setVisible(manualPrep);
+        connect(modeSel, &QComboBox::currentIndexChanged, modeSel, [autoPane, manualPane](int idx) {
+            autoPane->setVisible(idx == 0);
+            manualPane->setVisible(idx == 1);
+        });
+        sl->addWidget(autoPane);
+        sl->addWidget(manualPane);
+        box->addWidget(sub);
+    }
 }
 void Workspace::pilotPage(const Obj& state) {
     const auto phase = state.value("stage").toString();
@@ -197,33 +616,211 @@ void Workspace::pilotPage(const Obj& state) {
         },
         "secondary", "file");
     if (choice) {
-        auto manual = button(
-            "按人工 SOP 预实验", [this, state] { choosePilot(state, "manual"); }, "secondary", "file");
-        manual->setObjectName("manualPilot");
-        auto automatic =
-            button("自动预实验", [this, state] { choosePilot(state, "auto"); }, "primary", "play");
-        automatic->setObjectName("autoPilot");
-        banner->addWidget(row({manual, automatic, nullptr, sop, pause}));
-        banner->addWidget(label(
-            "两种方式均先配液，再做 3 次预实验与 3 个参考水平的核查。正式测定时可重新选择。", "micro"));
+        const auto overview = state.value("overview").toArray();
+        const auto verifiedList = state.value("verifiedMethods").toArray();
+        const auto candStatus = state.value("candidateStatus").toObject();
+        const int curIdx = selection.value("index").toInt();
+        const int aiPref = state.value("aiPreferredIndex").toInt(curIdx);
+        const bool userPicked = selection.value("by").toString() == "user";
+
+        QList<QWidget*> bannerRow{badge(userPicked ? "用户自选方案" : "AI 推荐方案", "good")};
+        const auto vCtx = state.value("vectorContext").toObject();
+        const int memCount = vCtx.value("userStandards").toArray().size() +
+                             vCtx.value("iterationLessons").toArray().size() +
+                             vCtx.value("onlineLiterature").toArray().size();
+        if (memCount > 0)
+            bannerRow << badge(QString("已注入经验与标准记忆（%1 条）").arg(memCount), "good");
+        bannerRow << nullptr << sop << pause;
+        banner->addWidget(row(bannerRow, 8));
+        if (overview.size() > 1) {
+            auto candBox = new QFrame;
+            candBox->setObjectName("stepsStrip");
+            auto cl = column(candBox, 10, 6);
+            cl->addWidget(label("候选方法与预实验状态（可全测使全部可复用，或仅测当前选中 1 套）", "field"));
+            for (int i = 0; i < overview.size(); ++i) {
+                const auto item = overview.at(i).toObject();
+                if (!item.value("eligible").toBool(true))
+                    continue;
+                QString st = candStatus.value(QString::number(i)).toString();
+                if (st.isEmpty()) {
+                    for (const auto& vm : verifiedList) {
+                        const auto vo = vm.toObject();
+                        if (vo.value("index").toInt(-1) == i) {
+                            st = vo.value("status").toString();
+                            break;
+                        }
+                    }
+                }
+                const QString stLabel = st == "verified"       ? "已验证·可复用"
+                                        : st == "photo_pending" ? "待传照片"
+                                        : st == "failed"        ? "未通过·不可复用"
+                                                                : "未预实验·不可复用";
+                const QString stStyle = st == "verified"       ? "good"
+                                        : st == "photo_pending" ? "neutral"
+                                                                : "warning";
+                QList<QWidget*> cols{
+                    label(asText(item.value("name")) + "  ·  " + asText(item.value("technique")), "body"),
+                    badge("偏差 " + showNumber(item.value("worst"), 3) + "%", "neutral"),
+                    badge(stLabel, stStyle),
+                };
+                if (i == aiPref)
+                    cols << badge("AI 推荐", "good");
+                cols << nullptr;
+                if (i == curIdx) {
+                    cols << badge("当前已选", "good");
+                } else {
+                    auto pickBtn = button(
+                        "选用此方法",
+                        [this, state, i] { designTurn({{"state", state}, {"selectCandidate", i}}); },
+                        "secondary");
+                    pickBtn->setObjectName("pickCandidate_" + QString::number(i));
+                    cols << pickBtn;
+                }
+                cl->addWidget(row(cols, 8));
+            }
+            banner->addWidget(candBox);
+        }
+
+        const auto execModes = d.value("executionModes").toObject();
+        const auto resolved = catalog::resolve(cfg);
+        const bool hasTit = execModes.contains("hasTitration") ? execModes.value("hasTitration").toBool()
+                                                               : resolved.hasTitration();
+        const bool hasUv = execModes.contains("hasUvVis") ? execModes.value("hasUvVis").toBool()
+                                                          : resolved.hasOptics();
+        const bool requiresPhoto = execModes.value("colorimetricRequiresPhoto").toBool();
+
+        if (requiresPhoto) {
+            const bool hasPhoto = p.contains("photo") && !p.value("photo").toObject().isEmpty();
+            auto gate = card(body, "手机比色 · 必须上传照片分析",
+                             "手机比色方案必须先上传并分析实拍比色照片，不能用自动模拟代替实拍。", "card");
+            gate->setObjectName("colorPhotoGate");
+            gate->addWidget(row({badge(hasPhoto ? "已关联照片分析结果" : "待上传比色照片",
+                                       hasPhoto ? "good" : "warning"),
+                                 nullptr}));
+            if (hasPhoto)
+                gate->addWidget(label("当前照片结果：" + p.value("photo").toObject().value("result").toString(),
+                                      "body"));
+            auto openColor = button("上传照片 / 打开 Smart Color 图像分析", [this] { openSmartColor(); },
+                                    hasPhoto ? "secondary" : "primary", "photo");
+            openColor->setObjectName("openColorGateBtn");
+            auto submitPhoto = button(
+                "使用照片结果继续预实验",
+                [this, state] {
+                    designTurn({{"state", state}, {"photoResult", p.value("photo").toObject()}});
+                },
+                "primary", "check");
+            submitPhoto->setObjectName("submitColorPhoto");
+            submitPhoto->setEnabled(hasPhoto);
+            gate->addWidget(row({openColor, submitPhoto, nullptr}, 10));
+            action(
+                "使用照片结果继续",
+                [this, state] {
+                    designTurn({{"state", state}, {"photoResult", p.value("photo").toObject()}});
+                },
+                hasPhoto, "check");
+            tip(hasPhoto ? "已关联比色照片结果，点右下角继续。" : "请先点「上传照片 / 打开 Smart Color 图像分析」。");
+        } else {
+            auto prepSel = select({"自动仪器配液（模拟接口）", "手动配液（人工 SOP）"});
+            prepSel->setObjectName("pilotPrepMode");
+            auto titSel = select({"自动仪器滴定（模拟接口）", "手动滴定（人工 SOP）"});
+            titSel->setObjectName("pilotTitMode");
+            QList<QWidget*> modeControls{field("① 配液方式", prepSel)};
+            if (hasTit) {
+                modeControls << field("② 滴定方式", titSel);
+            } else {
+                delete titSel;
+                titSel = nullptr;
+            }
+            const auto shortages = state.value("stockShortageRecommendations").toArray();
+        if (!shortages.isEmpty()) {
+            auto warnCard = card(body, "缺料好方案保留提示（未丢弃）",
+                                 "以下候选方案在化学与量程上完全可行，仅因当前试剂库缺料暂未自动执行；补齐库存后即可启用。");
+            for (const auto& sItem : shortages) {
+                const auto so = sItem.toObject();
+                warnCard->addWidget(row(
+                    {badge("缺试剂", "warn"),
+                     label(so.value("name").toString() + "（" + so.value("method").toString() + "）：" +
+                               so.value("note").toString(),
+                           "body"),
+                     nullptr},
+                    8));
+            }
+            warnCard->addWidget(row({button("前往试剂库存补料", [this] { go(9); }, "secondary"), nullptr}));
+        }
+        auto modeBox = card(body, "选择预实验执行方式（可自由组合）",
+                                "配液与滴定可独立选择自动模拟或人工 SOP；UV-Vis 始终为仪器测定（模拟接口）。");
+            modeBox->addWidget(row(modeControls, 14));
+            if (hasUv) {
+                auto uvBadge = badge("UV-Vis 仪器测定（模拟接口 · 固定仪器）", "good");
+                uvBadge->setObjectName("pilotUvBadge");
+                modeBox->addWidget(row({label("UV-Vis 通道", "field", false), uvBadge, nullptr}));
+            }
+            auto startMixed = button(
+                "仅对当前选中做预实验",
+                [this, state, prepSel, titSel] {
+                    choosePilotModes(state, prepSel->currentIndex() == 1 ? "manual" : "auto",
+                                     titSel && titSel->currentIndex() == 1 ? "manual" : "auto");
+                },
+                "primary", "play");
+            startMixed->setObjectName("startPilotWithModes");
+            auto pilotAllBtn = button(
+                "全部候选做预实验（完整设计）",
+                [this, state] {
+                    designTurn({{"state", state}, {"pilotAll", true}});
+                    tip("正在对全部可用候选方法运行预实验与 3 档独立验证，完成后均可在复用页自由切换…");
+                },
+                "secondary", "play");
+            pilotAllBtn->setObjectName("pilotAllBtn");
+            auto manual = button(
+                "全人工 SOP 预实验", [this, state] { choosePilot(state, "manual"); }, "secondary", "file");
+            manual->setObjectName("manualPilot");
+            auto automatic =
+                button("全自动模拟预实验", [this, state] { choosePilot(state, "auto"); }, "secondary", "play");
+            automatic->setObjectName("autoPilot");
+            QList<QWidget*> primaryBtns{startMixed};
+            if (overview.size() > 1)
+                primaryBtns << pilotAllBtn;
+            else
+                delete pilotAllBtn;
+            primaryBtns << nullptr;
+            modeBox->addWidget(row(primaryBtns, 8));
+            modeBox->addWidget(row({automatic, manual, nullptr}, 8));
+            action(
+                "开始预实验",
+                [this, state, prepSel, titSel] {
+                    choosePilotModes(state, prepSel->currentIndex() == 1 ? "manual" : "auto",
+                                     titSel && titSel->currentIndex() == 1 ? "manual" : "auto");
+                },
+                true, "play");
+            tip("已保留候选、模拟数据和方法选择。可自选候选或自由组合配液与滴定方式后开始预实验。");
+        }
+
+        // Collapse heavy technical details by default so the page stays crisp and scannable
+        auto detailsCard = card(body, "模拟读数、工作液清单与候选详情（专业核查）");
+        auto detailsHolder = new QWidget;
+        auto dl = column(detailsHolder, 0, 10);
         auto forecast = trial.value("forecast").toObject();
         auto run = forecast.value("runs").toArray().first().toObject();
-        auto data =
-            card(body, "选定方案的模拟读数", "当前只完成计算，未执行预实验。展开曲线可查看仪器响应。");
-        data->addWidget(readings(run));
+        precisionEstimateCard(dl, d, cfg);
+        dl->addWidget(readings(run));
         auto plot = curves(run);
         plot->hide();
-        data->addWidget(
-            row({button(
-                     "展开或收起模拟曲线", [plot] { plot->setVisible(plot->isHidden()); }, "secondary",
-                     "chart"),
-                 button("比较所有候选方案", [this] { reveal("candidateTable"); }, "secondary"), nullptr}));
-        data->addWidget(plot);
-        designRecord(state, true);
-        auto recipes = card(body, "计划配制的工作液");
-        recipes->addWidget(recipeTable(d.value("rows").toArray(), false));
-        action("开始自动预实验", [this, state] { choosePilot(state, "auto"); }, true, "play");
-        tip("已保留候选、模拟数据和方法选择。请选择预实验方式。");
+        dl->addWidget(row({button("展开或收起模拟曲线", [plot] { plot->setVisible(plot->isHidden()); },
+                                  "secondary", "chart"),
+                           nullptr}));
+        dl->addWidget(plot);
+        dl->addWidget(label("计划配制的工作液", "field"));
+        dl->addWidget(recipeTable(d.value("rows").toArray(), false));
+        detailsHolder->hide();
+        auto toggleDetails = button("展开模拟读数、工作液与候选详情", [] {}, "ghost");
+        connect(toggleDetails, &QPushButton::clicked, toggleDetails, [toggleDetails, detailsHolder] {
+            const bool show = detailsHolder->isHidden();
+            detailsHolder->setVisible(show);
+            toggleDetails->setText(show ? "收起模拟读数与工作液详情" : "展开模拟读数、工作液与候选详情");
+        });
+        detailsCard->addWidget(row({toggleDetails, nullptr}));
+        detailsCard->addWidget(detailsHolder);
+        memoryNoteBar(body, "预实验");
         return;
     }
     banner->addWidget(row({badge("人工 SOP"),
@@ -238,9 +835,13 @@ void Workspace::pilotPage(const Obj& state) {
             "secondary");
         back->setObjectName("reselectPilot");
         banner->addWidget(row({back, label("配液提交前可切换，已填草稿保留。", "micro"), nullptr}));
+        beginnerSopCard(body, d, "prep", false, trial);
         auto recipe =
             card(body, "按 SOP 配制工作液", "人工演练记录。请独立核对原液证书和用量，以下为计划值。");
         recipe->addWidget(recipeTable(d.value("rows").toArray(), false));
+        standardizationCard(body, d, trial.value("config").toObject());
+    } else {
+        beginnerSopCard(body, d, "measure", false, trial);
     }
     auto input = card(body, prep     ? "填写实际配制记录"
                             : verify ? "按低、中、高顺序记录三个参考水平"
@@ -283,7 +884,15 @@ void Workspace::pilotPage(const Obj& state) {
                     : "计算预实验结果",
            [this, state, prep] {
                auto records = manualRows(prep ? 1 : 3);
-               designTurn({{"state", state}, {"readings", prep ? records.at(0) : QJsonValue(records)}});
+               if (prep) {
+                   auto row = records.at(0).toObject();
+                   const auto stds = standardizationsForPrep();
+                   if (!stds.isEmpty())
+                       row["standardizations"] = stds;
+                   designTurn({{"state", state}, {"readings", row}});
+               } else {
+                   designTurn({{"state", state}, {"readings", QJsonValue(records)}});
+               }
            });
     tip("人工记录暂存于当前工程，仅通过核查后形成正式方案。");
 }
@@ -310,19 +919,25 @@ void Workspace::preparationPage() {
             label("相对同样重复数的完整开发流程，预计减少的备料上限    " + items.join("  ·  "), "muted"));
     }
     auto l = card(body, "操作方式",
-                  routine ? "按原方案执行。调整自动或手工模式需另建修订。"
-                          : "人工和自动可以独立搭配。人工录入仍属未验证的研究记录。");
-    auto a = choice("prepMode", {"自动配液 · 虚拟工作站", "手工操作 · 逐项记录"}, {"auto", "manual"});
-    auto b = choice("titMode", {"自动滴定 · 虚拟仪器", "手工滴定 · 读数表"}, {"auto", "manual"});
+                  routine ? "按本批已选模式执行。调整自动或手工模式需另建批次或修订。"
+                          : "配液与滴定可独立选择自动仪器（模拟接口）或手动 SOP；UV-Vis 始终为仪器测定（模拟接口）。");
+    auto a = choice("prepMode", {"自动仪器配液（模拟接口）", "手动配液（人工 SOP）"}, {"auto", "manual"});
+    auto b = choice("titMode", {"自动仪器滴定（模拟接口）", "手动滴定（人工 SOP）"}, {"auto", "manual"});
     a->setEnabled(!routine && prep.isEmpty());
     b->setEnabled(!routine && prep.isEmpty());
+    const auto resolved = catalog::resolve(cfg());
     if (!tit)
         b->hide();
     if (tit)
-        l->addWidget(row({field("溶液配制", a), field("滴定方式", b)}));
+        l->addWidget(row({field("① 配液方式", a), field("② 滴定方式", b)}));
     else {
-        l->addWidget(field("溶液配制", a));
+        l->addWidget(field("① 配液方式", a));
         delete b;
+    }
+    if (resolved.hasOptics()) {
+        auto uvBadge = badge("UV-Vis 仪器测定（模拟接口 · 固定仪器）", "good");
+        uvBadge->setObjectName("prepUvBadge");
+        l->addWidget(row({label("UV-Vis 通道", "field", false), uvBadge, nullptr}));
     }
     auto update = [this] {
         if (p.contains("draft")) {
@@ -356,6 +971,8 @@ void Workspace::preparationPage() {
                              "为空白。此处按已知浓度的母液稀释，不从固体称量。保存期限、废液分类和试剂相容"
                              "性按经审核的实验室规程确认。",
                              "micro"));
+    if (prep.isEmpty())
+        standardizationCard(body, d, cfg());
     if (prep.isEmpty() && cfg()["prepMode"] == "manual") {
         auto input = card(body, "人工配液记录");
         labsheet(input, "prep", 1);
@@ -428,6 +1045,7 @@ void Workspace::preparationPage() {
                                          "ghost", "stock")}));
     if (!enough)
         tip("有物料缺失或过期，请核对模拟库存。", true);
+    memoryNoteBar(body, "配液");
     if (routine && !prep.isEmpty())
         action("进入重复测定", [this] { qualifyRoutine(false); }, prep.value("ok").toBool());
     else if (!prep.isEmpty())
@@ -439,8 +1057,13 @@ void Workspace::preparationPage() {
 }
 void Workspace::prepare() {
     Obj more;
-    if (cfg()["prepMode"] == "manual")
-        more["manual"] = manualRows(1).at(0);
+    if (cfg()["prepMode"] == "manual") {
+        auto row = manualRows(1).at(0).toObject();
+        const auto stds = standardizationsForPrep();
+        if (!stds.isEmpty())
+            row["standardizations"] = stds;
+        more["manual"] = row;
+    }
     request("prepare", more, [this](Obj d) {
         db.applyPreparation(p, d);
         if (p.contains("basis") && d.value("ok").toBool()) {
@@ -726,7 +1349,7 @@ void Workspace::reviewPage() {
         check->setObjectName("approve");
         connect(check, &QCheckBox::toggled, nextButton, &QPushButton::setEnabled);
         action(
-            automatic ? "批准并模拟测定" : "确认最终方案",
+            automatic ? "批准方案并一键自动运行出报告" : "确认最终方案",
             [this, automatic] {
                 sign();
                 if (automatic && page == 6)

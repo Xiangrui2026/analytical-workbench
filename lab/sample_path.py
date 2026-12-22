@@ -86,6 +86,18 @@ def path(c, proposal, chosen):
     allocation = portions(c)
     lines = []
     for r in allocation:
+        if r.get("sampleState") == "solid":
+            t = assays.targets(c)[r["channel"]]
+            if t["kind"] == "titration":
+                lines.append(
+                    f"{r['label']} 称样 {r['sampleMassG']:g} g × {r['copies']} 份，提取定容至 {r['extractMl']:g} mL，移取 {c['aliquot']:g} mL 滴定"
+                )
+            else:
+                dil = f"，再稀释 ×{r['dilution']:g}" if r["dilution"] != 1 else ""
+                lines.append(
+                    f"{r['label']} 称样 {r['sampleMassG']:g} g × {r['copies']} 份，提取定容至 {r['extractMl']:g} mL{dil}"
+                )
+            continue
         if c["profile"] == assays.PROFILE and assays.targets(c)[r["channel"]]["kind"] == "titration":
             lines.append(
                 f"{r['label']} {r['sourceMl']:g} mL × {r['copies']} 份，补至 {r['workingMl']:g} mL 后整份滴定，按原样体积回算"
@@ -98,20 +110,31 @@ def path(c, proposal, chosen):
         )
         lines.append(f"{r['label']} {r['sourceMl']:.6g} mL × {r['copies']} 份，{dilution}")
     total = sum(r["perRunMl"] for r in allocation)
-    allocation_text = f"每次平行需原样 {total:.6g} mL。" + "。".join(lines) + "。独立验证另用参考样。"
+    is_composed = c["profile"] == assays.PROFILE
+    vol_unit = (
+        "g"
+        if is_composed and assays.all_solid(c)
+        else ("g/mL" if is_composed and assays.has_solid(c) else "mL")
+    )
+    total_mass = sum(r.get("perRunG", 0.0) for r in allocation)
+    allocation_text = f"每次平行需原样 {total:.6g} {vol_unit}。" + "。".join(lines) + "。独立验证另用参考样。"
     if c["spike"]:
         allocation_text += "每路原样与处理前加标样分别取用。"
-    return dict(
+    out = dict(
         steps=steps,
         portions=allocation,
         perRunMl=total,
+        volumeUnit=vol_unit,
         allocation=allocation_text,
         authored=list(workflow),
         version="cp-sample/1",
         limits=assays.MODEL
-        if c["profile"] == assays.PROFILE
+        if is_composed
         else "模拟分样、转移损失、过程空白和稀释。分离、消解、形态转化等化学处理仅为方案假设，未模拟其机理。",
     )
+    if total_mass > 0:
+        out["perRunG"] = round(total_mass, 6)
+    return out
 
 
 def with_steps(procedure, flow):

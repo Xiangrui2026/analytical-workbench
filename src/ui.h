@@ -37,6 +37,7 @@ void populate(QTableWidget* t, int row, const QStringList& values, int editStart
 QWidget* badge(QString text, QString type = "good");
 QWidget* stat(QString title, QString value, QString note = {});
 QWidget* brand();
+QIcon appIcon();
 QWidget* illustration();
 QWidget* curves(const Obj& run);
 QWidget* readings(const Obj& run);
