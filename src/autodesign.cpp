@@ -240,7 +240,11 @@ void Workspace::taskPage() {
           aiEntries.value(activeAiIdx).value("model").toString() == model.trimmed())) {
         activeAiIdx = aiEntries.size();
         aiLabels << (hasKey ? (provider + " · " + model) : QString("当前未配置 AI（可先离线体验）"));
-        aiEntries << Obj{{"provider", provider}, {"model", model}, {"endpoint", endpoint}, {"token", token}};
+        aiEntries << Obj{{"provider", provider},
+                         {"model", model},
+                         {"endpoint", endpoint},
+                         {"token", token},
+                         {"thinkingLevel", thinkingLevel}};
     }
     auto taskAi = select(aiLabels, activeAiIdx);
     taskAi->setObjectName("taskAiSelect");
@@ -252,9 +256,19 @@ void Workspace::taskPage() {
         model = o.value("model").toString();
         endpoint = o.value("endpoint").toString();
         token = o.value("token").toString();
+        thinkingLevel = o.value("thinkingLevel").toString("default");
         saveApiSettings();
         tip("本任务已切换 AI：" + provider + " · " + model);
         render(0);
+    });
+    const QStringList thinkKeys{"default", "off", "low", "medium", "high"};
+    const QStringList thinkShort{"默认", "关闭", "低思考", "中思考", "高思考"};
+    auto taskThink = select(thinkShort, qMax(0, thinkKeys.indexOf(thinkingLevel)));
+    taskThink->setObjectName("taskThinkingLevel");
+    taskThink->setMaximumWidth(105);
+    connect(taskThink, &QComboBox::activated, taskThink, [this, thinkKeys](int idx) {
+        thinkingLevel = thinkKeys.value(idx, "default");
+        saveApiSettings();
     });
 
     // 2. Direct Instrument Driver pickers (Titrator & UV-Vis)
@@ -275,7 +289,10 @@ void Workspace::taskPage() {
         saveApiSettings();
     });
 
-    plan->addWidget(row({field("本次使用 AI", taskAi), field("自动滴定仪", taskTit), field("UV-Vis 光度计", taskUv)}, 12));
+    plan->addWidget(
+        row({field("本次使用 AI", taskAi), field("思考等级", taskThink), field("自动滴定仪", taskTit),
+             field("UV-Vis 光度计", taskUv)},
+            10));
 
     auto setup = button("AI 管理", [this] { go(11); }, "ghost", "ai");
     setup->setObjectName("setupAi");

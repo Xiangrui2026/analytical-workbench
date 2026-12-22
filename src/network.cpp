@@ -672,9 +672,18 @@ void Workspace::modelChat(const Arr& messages, std::function<void(QString)> acce
     if (!token.isEmpty())
         r.setRawHeader("Authorization", "Bearer " + token.trimmed().toUtf8());
     Obj payload{{"model", model.trimmed()}, {"messages", messages}, {"stream", true}};
-    if (provider == "DeepSeek" && address.host().compare("api.deepseek.com", Qt::CaseInsensitive) == 0) {
-        payload["response_format"] = Obj{{"type", "json_object"}};
-        payload["thinking"] = Obj{{"type", "disabled"}};
+    const QString tl = thinkingLevel.trimmed().toLower();
+    const bool isDeepSeek =
+        provider == "DeepSeek" && address.host().compare("api.deepseek.com", Qt::CaseInsensitive) == 0;
+    if (isDeepSeek) {
+        if (tl == "low" || tl == "medium" || tl == "high") {
+            payload["thinking"] = Obj{{"type", "enabled"}};
+        } else {
+            payload["response_format"] = Obj{{"type", "json_object"}};
+            payload["thinking"] = Obj{{"type", "disabled"}};
+        }
+    } else if (tl == "low" || tl == "medium" || tl == "high") {
+        payload["reasoning_effort"] = tl;
     }
     sendWeb(
         r, json(payload),
@@ -706,6 +715,8 @@ void Workspace::loadApiSettings() {
         endpoint = s.value(group + "endpoint").toString();
     if (s.contains(group + "token"))
         token = s.value(group + "token").toString();
+    if (s.contains(group + "thinkingLevel"))
+        thinkingLevel = s.value(group + "thinkingLevel", "default").toString();
     if (s.contains("drivers/titrator"))
         titratorDriver = s.value("drivers/titrator").toString();
     if (s.contains("drivers/uvvis"))
@@ -720,6 +731,7 @@ void Workspace::saveApiSettings() {
     s.setValue(group + "model", model.trimmed());
     s.setValue(group + "endpoint", endpoint.trimmed());
     s.setValue(group + "token", token.trimmed());
+    s.setValue(group + "thinkingLevel", thinkingLevel.trimmed().isEmpty() ? "default" : thinkingLevel.trimmed());
     s.setValue("drivers/titrator", titratorDriver);
     s.setValue("drivers/uvvis", uvVisDriver);
     s.sync();
@@ -747,6 +759,7 @@ void Workspace::aiPage() {
                 endpoint = s.value(group + "endpoint").toString();
             if (s.contains(group + "token"))
                 token = s.value(group + "token").toString();
+            thinkingLevel = s.value(group + "thinkingLevel", "default").toString();
             s.setValue("ai/provider", provider);
         }
         render();
@@ -763,7 +776,16 @@ void Workspace::aiPage() {
         endpoint = text.trimmed();
         saveApiSettings();
     });
-    l->addWidget(row({field("模型提供方", choose), field("模型标识", modelEdit)}));
+    const QStringList thinkKeys{"default", "off", "low", "medium", "high"};
+    const QStringList thinkLabels{"默认（模型自决）", "关闭思考（快速）", "低思考 (low)", "中思考 (medium)",
+                                  "高思考 (high · 更强/略慢)"};
+    auto thinkSel = select(thinkLabels, qMax(0, thinkKeys.indexOf(thinkingLevel)));
+    thinkSel->setObjectName("aiThinkingLevel");
+    connect(thinkSel, &QComboBox::activated, thinkSel, [this, thinkKeys](int i) {
+        thinkingLevel = thinkKeys.value(i, "default");
+        saveApiSettings();
+    });
+    l->addWidget(row({field("模型提供方", choose), field("模型标识", modelEdit), field("思考等级", thinkSel)}));
     l->addWidget(field("API 根地址或完整 chat/completions 地址", url));
     l->addWidget(field("访问密钥", key));
 
@@ -797,7 +819,8 @@ void Workspace::aiPage() {
                            {"provider", provider},
                            {"model", model.trimmed()},
                            {"endpoint", endpoint.trimmed()},
-                           {"token", token.trimmed()}};
+                           {"token", token.trimmed()},
+                           {"thinkingLevel", thinkingLevel}};
                  bool replaced = false;
                  for (int i = 0; i < list.size(); ++i) {
                      const auto o = list.at(i).toObject();
@@ -864,8 +887,11 @@ void Workspace::aiPage() {
             rl->setSpacing(10);
             rl->addWidget(badge(active ? "当前使用" : item.value("provider").toString(), active ? "ok" : "info"));
             rl->addWidget(label(item.value("model").toString(), "heading"));
+            const QString itThink = item.value("thinkingLevel").toString("default");
+            if (itThink != "default")
+                rl->addWidget(badge("思考:" + itThink, "neutral"));
             const auto ep = item.value("endpoint").toString();
-            rl->addWidget(label(ep.size() > 36 ? ep.left(36) + "…" : ep, "muted"), 1);
+            rl->addWidget(label(ep.size() > 30 ? ep.left(30) + "…" : ep, "muted"), 1);
             if (!active) {
                 rl->addWidget(button(
                     "切换使用",
@@ -874,6 +900,7 @@ void Workspace::aiPage() {
                         model = item.value("model").toString();
                         endpoint = item.value("endpoint").toString();
                         token = item.value("token").toString();
+                        thinkingLevel = item.value("thinkingLevel").toString("default");
                         saveApiSettings();
                         tip("已切换至模型：" + provider + " · " + model);
                         render();

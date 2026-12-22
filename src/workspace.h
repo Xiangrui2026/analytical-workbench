@@ -55,6 +55,7 @@ private:
     QProgressBar* progress = nullptr;
     QTableWidget* entryTable = nullptr;
     QString provider = "DeepSeek", model = "deepseek-flash", endpoint = "https://api.deepseek.com", token;
+    QString thinkingLevel = "default";
     QString titratorDriver = "sim_titrator_v1", uvVisDriver = "sim_uvvis_v1";
     QString query, engine = "Crossref", openAlexKey;
     bool manualEditor = false;
