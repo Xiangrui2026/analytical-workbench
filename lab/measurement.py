@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from math import sqrt
+from decimal import Decimal, ROUND_HALF_EVEN
+from math import floor, isfinite, log10, sqrt
 from statistics import fmean, stdev
 
 import assay_readings
 import assays
+import drivers
 from instruments import fault, manual_titration, noise_scale, optics, prepare, stream, titrate
 from optics import manual_optics
 from protocol import (
@@ -280,6 +282,68 @@ def run(c, stage, index, prep, manual=None, retain=True):
     )
 
 
+def round_half_even_sig(value: float, sig_figs: int) -> str:
+    """Format a finite value to `sig_figs` significant figures via GB/T 8170 round-half-to-even."""
+    if not isfinite(value):
+        return "—"
+    sf = max(1, int(sig_figs))
+    if value == 0:
+        return f"0.{'0' * (sf - 1)}" if sf > 1 else "0"
+    exp = floor(log10(abs(value)))
+    decimals = sf - 1 - exp
+    quant = Decimal(1).scaleb(-decimals)
+    q = Decimal(str(value)).quantize(quant, rounding=ROUND_HALF_EVEN)
+    return format(q, f".{max(0, decimals)}f") if decimals >= 0 else format(q, "f")
+
+
+def _sig_fig_report(c, branch, mean, sd, u):
+    """Derive effective significant figures from the active instrument driver and align with uncertainty."""
+    is_uv = branch in UV or (
+        c.get("profile") == assays.PROFILE
+        and any(a.get("id") == branch and a.get("kind") == "curve" for a in c.get("assays", []))
+    )
+    kind = "uvvis" if is_uv else "titrator"
+    drv_id = c.get("uvVisDriver" if is_uv else "titratorDriver")
+    try:
+        met = drivers.driver_metrology(kind, drv_id)
+    except Exception:
+        met = {"driverId": drv_id or kind, "sigFigs": 3 if is_uv else 4, "resolution": 0.0001 if is_uv else 0.001, "resolutionUnit": "AU" if is_uv else "mL"}
+    sf = int(met.get("sigFigs", 4))
+    source = f"{met['driverId']} ({met['resolution']} {met['resolutionUnit']} → {sf} 位有效数字)"
+    if not is_uv and c.get("titMode") == "manual":
+        sf = min(sf, 4)
+        source += " · 手动滴定管 (0.01 mL)"
+    if any(float(c.get(k) or 0) > 0 for k in ("sampleMassG",)) or (
+        c.get("profile") == assays.PROFILE and any(a.get("sampleState") == "solid" for a in c.get("assays", []))
+    ):
+        sf = min(sf, 4)
+        source += " · 分析天平 (0.0001 g)"
+
+    # Uncertainty decimal alignment (GB/T 8170 / Eurachem): 2 sig figs if leading digit is 1 or 2, else 1.
+    reported_u = None
+    reported_mean = round_half_even_sig(mean, sf)
+    if u is not None and isfinite(u) and u > 0 and isfinite(mean):
+        u_exp = floor(log10(abs(u)))
+        lead = int(abs(u) / (10 ** u_exp))
+        u_sf = 2 if lead in (1, 2) else 1
+        u_dec = max(0, u_sf - 1 - u_exp)
+        reported_u = round_half_even_sig(u, u_sf)
+        mean_exp = floor(log10(abs(mean))) if abs(mean) > 0 else 0
+        max_mean_dec = max(0, sf - 1 - mean_exp)
+        aligned_dec = min(u_dec, max_mean_dec)
+        q_mean = Decimal(str(mean)).quantize(Decimal(1).scaleb(-aligned_dec), rounding=ROUND_HALF_EVEN)
+        reported_mean = format(q_mean, f".{aligned_dec}f")
+    reported_sd = round_half_even_sig(sd, 2) if (sd is not None and isfinite(sd) and sd > 0) else None
+    return dict(
+        sigFigs=sf,
+        sigFigSource=source,
+        roundingRule="GB/T 8170 四舍六入五成双",
+        reportedMean=reported_mean,
+        reportedSd=reported_sd,
+        reportedU=reported_u,
+    )
+
+
 def summarize(c, runs):
     if not runs:
         raise ValueError("缺少读数。")
@@ -370,6 +434,7 @@ def summarize(c, runs):
             | dict(
                 mean=mean, sd=sd, rsd=rsd, u=u, series=series, qual=qual, band=band, decision=decision
             )
+            | _sig_fig_report(c, b, mean, sd, u)
         )
     cov = None
     if "total" in channels(c) and n > 1 and stage != "verify":

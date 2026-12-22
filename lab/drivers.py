@@ -22,6 +22,9 @@ class DriverInfo:
     available: bool
     transport: str
     summary: str
+    resolution: float = 0.001
+    resolution_unit: str = "mL"
+    sig_figs: int = 4
 
     def to_dict(self):
         return dict(
@@ -33,6 +36,9 @@ class DriverInfo:
             available=self.available,
             transport=self.transport,
             summary=self.summary,
+            resolution=self.resolution,
+            resolutionUnit=self.resolution_unit,
+            sigFigs=self.sig_figs,
         )
 
 
@@ -110,6 +116,9 @@ class SimulatedTitratorDriver(TitratorDriver):
         available=True,
         transport="in-process",
         summary="20 mL 虚拟滴定管（0.001 mL 最小增量，10 Hz 采样），用于离线开发、仿真验证与演示。",
+        resolution=0.001,
+        resolution_unit="mL",
+        sig_figs=4,
     )
 
     def __init__(self):
@@ -167,6 +176,9 @@ class SimulatedUvVisDriver(UvVisDriver):
         available=True,
         transport="in-process",
         summary="190–1100 nm 虚拟双光束光度计（0.0001 Abs 分辨率，10 mm 光程），用于离线仿真与验证。",
+        resolution=0.0001,
+        resolution_unit="AU",
+        sig_figs=3,
     )
 
     def __init__(self):
@@ -358,3 +370,16 @@ def create_driver(kind: str, driver_id: str | None = None) -> InstrumentDriver:
     if key not in reg:
         raise ValueError(f"未知的 {kind} 驱动编号：{key}")
     return reg[key]()
+
+
+def driver_metrology(kind: str, driver_id: str | None = None) -> dict:
+    """Return instrument metrological resolution & effective significant figures from the active driver."""
+    drv = create_driver(kind, driver_id)
+    info = drv.info
+    return {
+        "driverId": info.id,
+        "kind": info.kind,
+        "resolution": info.resolution,
+        "resolutionUnit": info.resolution_unit,
+        "sigFigs": info.sig_figs,
+    }
