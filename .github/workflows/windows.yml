@@ -27,7 +27,9 @@ jobs:
         run: |
           python -m pip install aqtinstall==3.3.0 pypdf==6.16.2
           if ($LASTEXITCODE) { exit 1 }
-          python -m aqt install-qt windows desktop $env:QT_VERSION win64_mingw -O C:\Qt
+          # Qt 6.11 separates Windows desktop repositories by toolchain.
+          # aqt 3.3.0 otherwise requests qt6_6111/qt6_6111 instead of qt6_6111/qt6_6111_mingw.
+          python -c "from aqt import main; from aqt.archives import QtArchives; QtArchives._arch_ext = lambda self: '_mingw'; raise SystemExit(main())" install-qt windows desktop $env:QT_VERSION win64_mingw -O C:\Qt
           if ($LASTEXITCODE) { exit 1 }
           python -m aqt install-tool windows desktop tools_mingw1310 qt.tools.win64_mingw1310 -O C:\Qt
           if ($LASTEXITCODE) { exit 1 }
