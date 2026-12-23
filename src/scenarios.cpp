@@ -572,6 +572,23 @@ bool Workspace::networkTest(const QString& local) {
         require(answer == check, "chat response");
         require(!json(p).contains(token.toUtf8()), "key leak");
     }
+    for (QString route : {"split", "stop-only", "cut", "limit", "empty", "stream-error", "bad", "redirect", "drop"}) {
+        endpoint = local + "/" + route;
+        QString answer;
+        errorText.clear();
+        modelChat(Arr{Obj{{"role", "user"}, {"content", "probe"}}},
+                  [&answer](QString text) { answer = text; }, route == "drop");
+        idle();
+        if (route == "split" || route == "stop-only")
+            require(answer == "铜", "streaming response missing");
+        else
+            require(answer.isEmpty() && !errorText.isEmpty() && !errorText.contains(token),
+                    "unsafe or incomplete reply accepted");
+        if (route == "redirect")
+            require(errorText.contains("跨站"), "unsafe redirect");
+    }
+    errorText.clear();
+    endpoint = local + "/v1";
     query = "water 滴定";
     render(10);
     for (auto source : {"Crossref", "OpenAlex"}) {
@@ -766,6 +783,8 @@ bool Workspace::networkTest(const QString& local) {
     singleRepairLimit = true;
     nextButton->click();
     require(pump([&] { return !activeReply.isNull(); }, 12000), "no cancel request");
+    stopButton->click();
+    require(activeReply && stopButton->text() == "确认断开", "one click must not abort a paid request");
     stopButton->click();
     idle();
     require(!activity->active() && warning().contains("取消") && nextButton->isEnabled() &&

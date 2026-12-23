@@ -10,6 +10,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 calls = []
+transport = []
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -25,6 +26,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers["Authorization"] == "Bearer synthetic-canary-299"
         assert payload["model"] == "pilot-test" and payload["stream"] is True
+        route = self.path.split("/")[1]
+        if route in {"split", "cut", "limit", "empty", "stream-error", "drop", "bad", "redirect", "stop-only"}:
+            transport.append(route)
+            if route == "drop":
+                self.close_connection = True
+                return
+            if route == "redirect":
+                self.send_response(307)
+                self.send_header("Location", "http://localhost:1/chat/completions")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b": ping\r\n\r\n")
+            if route == "empty":
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if route == "split":
+                time.sleep(1.2)
+            line = 'data: {"choices":[{"delta":{"content":"铜"}}]}\r\n\r\n'.encode()
+            pos = line.index("铜".encode()) + 1
+            self.wfile.write(line[:pos])
+            self.wfile.flush()
+            time.sleep(0.03)
+            self.wfile.write(line[pos:])
+            if route == "cut":
+                return
+            if route == "stop-only":
+                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+                return
+            if route == "limit":
+                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n')
+            if route == "stream-error":
+                self.wfile.write(b'data: {"error":{"message":"synthetic-canary-299"}}\n\n')
+            if route == "bad":
+                self.wfile.write(b"data: {broken}\n\n")
+            self.wfile.write(b"data: [DONE]")
+            return
         if self.path == "/fail/chat/completions":
             self.data({"error": "synthetic-canary-299"}, 401)
             return
@@ -215,6 +255,7 @@ if __name__ == "__main__":
             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         )
         server.shutdown()
+        assert transport == ["split", "stop-only", "cut", "limit", "empty", "stream-error", "bad", "redirect", "drop"], transport
         assert calls == [
             "check OpenAI",
             "check DeepSeek",

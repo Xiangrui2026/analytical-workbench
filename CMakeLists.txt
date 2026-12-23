@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AnalyticalWorkbench VERSION 0.7.0 LANGUAGES CXX)
+project(AnalyticalWorkbench VERSION 0.9.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -36,6 +36,7 @@ qt_add_executable(chempilot WIN32 src/main.cpp src/window.cpp src/plots.cpp
     src/report.cpp
     src/reporting/bundle.cpp
     src/resources.cpp
+    src/chatstream.h
     src/network.cpp
     src/scenarios.cpp
     src/autodesign.cpp

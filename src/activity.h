@@ -12,6 +12,7 @@ class ActivityStrip final : public QFrame {
 public:
     explicit ActivityStrip(ui::Fn settings);
     void start(QString title, QString detail, int step = 0, int count = 0);
+    void updateDetail(const QString& text) { caption->setText(text); }
     void finish();
     void notice(QString title, QString reason, QString advice = {}, bool settings = false);
     void clearNotice();

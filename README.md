@@ -4,7 +4,7 @@ ChemPilot 是一个本地 C++17 / Qt 6 桌面应用，用来开发、试跑和�
 
 **研究原型，仅用于仿真与人工记录演练。** 当前版本没有连接真实仪器。仿真通过只说明合成场景满足设定的判据，不能替代实样验证或出具合规检测结论。真实库存与模拟存量分开管理。
 
-**0.7 体验版**　[试跑步骤与人工录入样例](docs/test-drive.md) · [架构与维护](docs/architecture.md) · [运行时许可](docs/THIRD_PARTY.md)
+**[0.9.0 Windows x64 下载](https://github.com/Xiangrui2026/analytical-workbench/releases/latest)**　[试跑步骤与人工录入样例](docs/test-drive.md) · [架构与维护](docs/architecture.md) · [运行时许可](docs/THIRD_PARTY.md)
 
 工作区顶部显示当前步骤、动态进度和已用时间。模型中断后可查看原因、复制详情、恢复设置并从该步骤重试。报告在后台生成。
 
@@ -72,3 +72,11 @@ Qt 未自动发现时传入 `-DCMAKE_PREFIX_PATH=<Qt 套件目录>`。Windows �
 [分析方法](data/methods.tsv)、[文献题录与适用边界](data/papers.json)和[科学及技术来源](data/technical.tsv)随代码发布。内置数据中有关仪器噪声、峰形、干扰、信息增益先验、成本与控制阈值的数值均为项目设定的演示参数。第三方论文全文、个人文献库、用户项目及凭据不包含在源码中。
 
 自写代码采用 [MIT 许可证](LICENSE)。Qt、Python、可选依赖和引文材料各遵循其原有许可。
+
+## AI 连接与发布
+
+等待模型时，顶部显示首包、正文或推理进度。首次点击停止仅提示，再次确认才断开。断开后服务器仍可能结算已接收的请求。连续 10 分钟无数据或总计 30 分钟后停止等待。断线不自动重发，继续会重新请求当前步骤。有效回复未通过方案校验时，每个阶段最多自动修正两次。
+
+兼容端点应直接指向最终地址，使用 Chat Completions。支持普通 JSON 与单行 JSON 的 SSE，流结束应返回 `[DONE]` 或 `finish_reason: stop`。不跨站转发密钥。
+
+GitHub Actions 在 PR 和 main 推送时构建、测试并打包 Windows x64。发布时将 CMake 版本与 `vX.Y.Z` 标签对应。标签推送经过同一检查后发布便携包和 SHA-256。解压运行 ChemPilot.exe，模拟器无需单独安装 Python。

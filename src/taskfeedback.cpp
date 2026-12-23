@@ -97,7 +97,7 @@ void Workspace::designNotice(const Obj& work) {
     auto reason = work[network ? "serviceIssue" : "issue"].toString();
     if (!network && reason.contains("JSON"))
         reason = "模型返回的格式无法读取。无需修改实验需求。\n" + reason;
-    auto advice = network ? "已保留进度。在右下角继续当前设计即可，不会重复之前的计算。"
+    auto advice = network ? "已保留进度。继续将重新请求当前步骤，可能再次计费。"
                           : "已保留进度。点击右下角“带反馈重试本步”，将把检查结果交给模型修正。";
     activity->notice(title, reason, advice, true);
 }

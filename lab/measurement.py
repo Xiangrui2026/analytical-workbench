@@ -434,7 +434,9 @@ def summarize(c, runs):
             | dict(
                 mean=mean, sd=sd, rsd=rsd, u=u, series=series, qual=qual, band=band, decision=decision
             )
-            | _sig_fig_report(c, b, mean, sd, u)
+            # A forecast always uses the simulator, even when the operator
+            # selects a manual burette later. Replays must use its metrology.
+            | _sig_fig_report(c | {"titMode": "auto"} if stage == "forecast" else c, b, mean, sd, u)
         )
     cov = None
     if "total" in channels(c) and n > 1 and stage != "verify":

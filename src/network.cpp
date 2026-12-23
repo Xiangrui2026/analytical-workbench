@@ -1,4 +1,7 @@
 #include "workspace.h"
+#include "activity.h"
+#include "chatstream.h"
+#include <QElapsedTimer>
 
 #include <QDate>
 #include <QDesktopServices>
@@ -81,7 +84,7 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    req.setRawHeader("User-Agent", "ChemPilot/0.8 (analytical research desktop)");
+    req.setRawHeader("User-Agent", "ChemPilot/" CP_VERSION " (analytical research desktop)");
     req.setRawHeader("Accept", post.isEmpty() ? "application/json" : "text/event-stream, application/json");
     if (!post.isEmpty()) {
         req.setRawHeader("Connection", "keep-alive");
@@ -95,72 +98,76 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
     tip("正在等待所选服务响应…");
     auto r = post.isEmpty() ? web.get(req) : web.post(req, post);
     activeReply = r;
-    auto idleWatch = new QTimer(r);
-    idleWatch->setSingleShot(true);
-    if (!post.isEmpty()) {
-        connect(idleWatch, &QTimer::timeout, r, [r] {
-            r->setProperty("idleTimeout", true);
-            r->abort();
-        });
-        idleWatch->start(180000);
-    }
+    const bool modelRequest = !post.isEmpty();
+    r->setProperty("modelRequest", modelRequest);
     auto bytes = std::make_shared<QByteArray>();
-    auto sseBuf = std::make_shared<QByteArray>();
-    auto streamContent = std::make_shared<QString>();
-    auto streamState = std::make_shared<QPair<bool, int>>(false, 0); // (sawSSE, reasoningChars)
-    auto parseSse = [this, sseBuf, streamContent, streamState](const QByteArray& chunk) {
-        sseBuf->append(chunk);
-        while (true) {
-            int nl = sseBuf->indexOf('\n');
-            if (nl < 0)
-                break;
-            QByteArray line = sseBuf->left(nl).trimmed();
-            sseBuf->remove(0, nl + 1);
-            if (!line.startsWith("data:"))
-                continue;
-            QByteArray payload = line.mid(5).trimmed();
-            streamState->first = true;
-            if (payload.isEmpty() || payload == "[DONE]")
-                continue;
-            auto doc = QJsonDocument::fromJson(payload);
-            if (!doc.isObject())
-                continue;
-            const auto choices = doc.object().value("choices").toArray();
-            if (choices.isEmpty())
-                continue;
-            const auto delta = choices.first().toObject().value("delta").toObject();
-            const auto piece = delta.value("content").toString();
-            const auto reason = delta.value("reasoning_content").toString();
-            if (!piece.isEmpty()) {
-                streamContent->append(piece);
-                tip(QStringLiteral("AI 正在流式生成方案（已接收 %1 字）…").arg(streamContent->size()));
-            } else if (!reason.isEmpty()) {
-                streamState->second += reason.size();
-                tip(QStringLiteral("AI 正在流式思考中（已接收 %1 字）…").arg(streamState->second));
+    auto stream = std::make_shared<ChatStream>();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    auto idle = new QTimer(r);
+    idle->setSingleShot(true);
+    auto pulse = new QTimer(r);
+    if (modelRequest) {
+        auto timeout = [r] {
+            if (!r->isFinished()) {
+                r->setProperty("idleTimeout", true);
+                r->abort();
             }
+        };
+        connect(idle, &QTimer::timeout, r, timeout);
+        idle->start(600000);
+        // Keepalives alone must not extend a stuck request indefinitely.
+        QTimer::singleShot(1800000, r, timeout);
+        connect(pulse, &QTimer::timeout, this, [this, r, elapsed, bytes, stream] {
+            if (activeReply != r)
+                return;
+            QString status;
+            if (r->property("confirmStop").toBool())
+                status = "再次点击确认断开，可能仍计费。继续等待无需操作。";
+            else if (!stream->text.isEmpty())
+                status = QString("生成中 · 已收到 %1 字").arg(stream->text.size());
+            else if (stream->reasoning)
+                status = QString("模型推理中 · 已收到 %1 字").arg(stream->reasoning);
+            else if (!bytes->isEmpty() || r->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid())
+                status = "服务已响应 · 等待模型正文，未重发";
+            else
+                status = "等待服务首包 · 慢模型可能需要数分钟，未重发";
+            activity->updateDetail(QString("%1 · %2 秒 · %3").arg(model).arg(elapsed.elapsed() / 1000).arg(status));
+        });
+        pulse->start(1000);
+    }
+    auto consume = [r, bytes, stream, idle, modelRequest] {
+        const auto chunk = r->readAll();
+        if (chunk.isEmpty())
+            return;
+        if (bytes->size() + chunk.size() > 8000000) {
+            r->setProperty("oversize", true);
+            if (!r->isFinished())
+                r->abort();
+            return;
+        }
+        bytes->append(chunk);
+        if (modelRequest) {
+            idle->start(600000);
+            stream->feed(chunk);
         }
     };
-    connect(r, &QNetworkReply::readyRead, r, [bytes, r, parseSse, idleWatch, isPost = !post.isEmpty()] {
-        if (isPost)
-            idleWatch->start(180000);
-        const auto chunk = r->readAll();
-        bytes->append(chunk);
-        parseSse(chunk);
-        if (bytes->size() > 8000000) {
-            r->setProperty("oversize", true);
-            r->abort();
-        }
-    });
+    connect(r, &QNetworkReply::readyRead, r, consume);
     connect(r, &QNetworkReply::finished, this,
-            [this, r, req, post, bytes, sseBuf, streamContent, streamState, parseSse, idleWatch, done, enable,
-             fallback, designRequest] {
-        idleWatch->stop();
+            [this, r, req, post, bytes, stream, consume, idle, pulse, elapsed, done, enable, fallback, designRequest] {
+        if (r->isOpen())
+            consume();
+        idle->stop();
+        pulse->stop();
         r->deleteLater();
         activeReply = nullptr;
         busy(false);
         nextButton->setEnabled(enable);
         auto code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         auto failed = [&](QString why, bool cancelled = false) {
+            if (!post.isEmpty())
+                why += QString("（%1 秒，收到 %2 字节，正文 %3 字）")
+                           .arg(elapsed.elapsed() / 1000).arg(bytes->size()).arg(stream->text.size());
             guard([&] {
                 if (fallback && !cancelled)
                     fallback(why);
@@ -170,25 +177,25 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
         };
         if (r->property("oversize").toBool())
             return failed("响应过大，已停止读取。可缩小本次任务范围。");
-        if (r->property("idleTimeout").toBool() || r->error() == QNetworkReply::TimeoutError)
-            return failed("等待服务响应超时（180秒无数据）。请检查网络或稍后重试。");
-        if (r->error() == QNetworkReply::OperationCanceledError)
-            return failed("已取消本次请求。", true);
-        const auto tailChunk = r->readAll();
-        bytes->append(tailChunk);
-        parseSse(tailChunk + "\n");
-        if (code >= 200 && code <= 299 && streamState->first && !streamContent->trimmed().isEmpty()) {
-            Obj synthesized{
-                {"choices", Arr{Obj{{"message", Obj{{"role", "assistant"}, {"content", *streamContent}}}}}}};
-            guard([&] { done(synthesized); });
-            return;
-        }
+        if (r->property("idleTimeout").toBool())
+            return failed("等待超时（连续 10 分钟无数据或总计 30 分钟）。未自动重发。");
+        if (r->property("userStop").toBool())
+            return failed("已确认取消本次请求。", true);
+        if (r->error() == QNetworkReply::TimeoutError)
+            return failed("网络连接超时，请检查代理或服务状态。");
+        if (!post.isEmpty())
+            stream->feed("\n");
         if (code == 301 || code == 302 || code == 307 || code == 308) {
             auto loc = r->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
             if (!loc.isValid())
                 loc = QUrl::fromEncoded(r->rawHeader("Location").trimmed());
             const auto target = req.url().resolved(loc);
             const int depth = req.attribute(QNetworkRequest::User).toInt();
+            const auto origin = [](const QUrl& url) {
+                return url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+            };
+            if (origin(target) != origin(req.url()))
+                return failed("已阻止跨站重定向。请直接填写最终接口地址，避免泄露凭据。");
             if (target.isValid() && safeAddress(target) && depth < 5) {
                 QNetworkRequest nextReq = req;
                 nextReq.setUrl(target);
@@ -199,18 +206,14 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
             return failed(QString("HTTP %1 · 重定向地址无效或跳转次数过多。").arg(code));
         }
         if (code < 200 || code > 299 || r->error() != QNetworkReply::NoError) {
-            const int netRetries = req.attribute(QNetworkRequest::Attribute(QNetworkRequest::User + 1)).toInt();
-            if (designRequest && !post.isEmpty() && !code && netRetries < 2) {
-                QNetworkRequest retryReq = req;
-                retryReq.setAttribute(QNetworkRequest::Attribute(QNetworkRequest::User + 1), netRetries + 1);
-                tip(QStringLiteral("上游连接中断，1.5 秒后自动重试（第 %1/2 次）…").arg(netRetries + 1));
-                QTimer::singleShot(1500, this, [this, retryReq, post, done, fallback, designRequest] {
-                    sendWeb(retryReq, post, done, fallback, designRequest);
-                });
-                return;
+            // A missing HTTP status does not mean the upstream never accepted a paid POST.
+            if (!code || (code >= 200 && code <= 299)) {
+                if (r->error() == QNetworkReply::SslHandshakeFailedError)
+                    return failed("TLS 握手失败，请核对证书、系统时间和代理。");
+                if (r->error() == QNetworkReply::HostNotFoundError)
+                    return failed("无法解析服务域名，请检查地址和 DNS。");
+                return failed(QString("连接中断（Qt %1），请检查中转或代理。未自动重发。").arg(int(r->error())));
             }
-            if (!code)
-                return failed("未能连接到服务或上游流中断（可能中转站首字超时）。请检查网络、更换更快模型或重试。");
             QString reason = code == 401 || code == 403  ? "请在设置中检查密钥与访问权限。"
                              : code == 402               ? "服务额度不足，请检查账户余额。"
                              : code == 429               ? "请求频率或额度受限，请稍后重试。"
@@ -219,15 +222,24 @@ void Workspace::sendWeb(QNetworkRequest req, QByteArray post, std::function<void
                                                          : "请检查服务地址、请求格式和模型名称。";
             return failed(QString("HTTP %1 · ").arg(code) + reason);
         }
-        if (streamState->first) {
+        if (!post.isEmpty() && (stream->seen || !stream->failure.isEmpty() ||
+            r->rawHeader("Content-Type").toLower().startsWith("text/event-stream"))) {
+            const QString issue = stream->problem();
+            if (!issue.isEmpty())
+                return failed(issue);
             Obj synthesized{
-                {"choices", Arr{Obj{{"message", Obj{{"role", "assistant"}, {"content", *streamContent}}}}}}};
+                {"choices", Arr{Obj{{"message", Obj{{"role", "assistant"}, {"content", stream->text}}}}}}};
             guard([&] { done(synthesized); });
             return;
         }
         auto doc = QJsonDocument::fromJson(*bytes);
         if (!doc.isObject())
             return failed("服务未返回有效 JSON，请核对接口地址和服务状态。");
+        if (!post.isEmpty()) {
+            const auto finish = doc.object()["choices"].toArray().at(0).toObject()["finish_reason"].toString();
+            if (doc.object()["error"].isObject() || (!finish.isEmpty() && finish != "stop"))
+                return failed("服务返回错误或模型输出被截断，未采用回复。");
+        }
         guard([&] { done(doc.object()); });
     });
 }

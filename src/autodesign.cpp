@@ -640,7 +640,7 @@ void Workspace::designIssue(const QString& message) {
         if (entry.toObject().value("stage").toString() == stage)
             ++stageRepairs;
     }
-    const bool retry = (!singleRepairLimit || stageRepairs < 1) && !work.value("cancelled").toBool() &&
+    const bool retry = stageRepairs < (singleRepairLimit ? 1 : 2) && !work.value("cancelled").toBool() &&
                        !message.contains("引擎已变更") && !message.contains("超时");
     if (retry) {
         repairs.append(Obj{{"at", stamp()}, {"stage", stage}, {"reason", message.left(300)}});

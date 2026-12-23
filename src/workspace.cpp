@@ -581,6 +581,7 @@ void Workspace::busy(bool value) {
     backButton->setEnabled(!lock);
     stopButton->setVisible(lock && !saving);
     stopButton->setEnabled(true);
+    stopButton->setText("停止");
     if (running) {
         nextButton->setVisible(true);
         nextButton->setEnabled(true);
@@ -667,6 +668,19 @@ void Workspace::simulate() {
 }
 void Workspace::stop() {
     if (activeReply) {
+        if (activeReply->property("modelRequest").toBool() && !activeReply->property("confirmStop").toBool()) {
+            activeReply->setProperty("confirmStop", true);
+            stopButton->setText("确认断开");
+            tip("模型仍在处理。再次点击确认断开，服务商可能仍计费。继续等待无需操作。");
+            QTimer::singleShot(6000, activeReply.data(), [this, reply = activeReply] {
+                if (reply && activeReply == reply) {
+                    reply->setProperty("confirmStop", false);
+                    stopButton->setText("停止");
+                }
+            });
+            return;
+        }
+        activeReply->setProperty("userStop", true);
         activeReply->abort();
         return;
     }
@@ -693,7 +707,8 @@ void Workspace::closeEvent(QCloseEvent* event) {
     if (running || lab.busy() || activeReply) {
         stop();
         event->ignore();
-        tip("已请求停止。当前数据保存后可关闭。");
+        if (!activeReply)
+            tip("已请求停止。当前数据保存后可关闭。");
         return;
     }
     try {
